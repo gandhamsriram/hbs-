@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+<head><title>Seeding DB</title></head>
+<body>
+  <h1>Seeding DB...</h1>
+  <div id="output"></div>
+  <script>
+    async function runSeed() {
+      const out = document.getElementById('output');
+      try {
+        const res1 = await fetch('http://localhost:5000/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: 'AP23110010083',
+            name: 'John Amarulu',
+            email: 'ap23110010083@srm.edu',
+            password: 'Amarulu',
+            role: 'student',
+            dietaryPreference: 'Vegan',
+            assignedBlock: 'Block B'
+          })
+        });
+        out.innerHTML += `<p>Student response: ${res1.status}</p>`;
+        
+        const res2 = await fetch('http://localhost:5000/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: 'admin',
+            name: 'System Admin',
+            email: 'admin@hbs.local',
+            password: 'admin',
+            role: 'admin'
+          })
+        });
+        out.innerHTML += `<p>Admin response: ${res2.status}</p>`;
+
+      } catch (e) {
+        out.innerHTML += `<p>Error: ${e.message}</p>`;
+      }
+    }
+    runSeed();
+  </script>
+</body>
+</html>
