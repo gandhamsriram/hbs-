@@ -12,9 +12,13 @@ const roomSchema = new mongoose.Schema({
   block: { type: String, required: true },
   gender: { type: String, enum: ['Male', 'Female'], required: true },
   type: { type: String, enum: ['AC', 'Non-AC'], required: true },
-  sharing: { type: Number, enum: [2, 4], required: true }, // Capacity per room: 2 or 4
+  sharing: { type: Number, enum: [2, 3, 4, 5, 6], required: true }, // Capacity per room: 2 to 6
+  price: { type: Number, min: 0, default: 0 },
   beds: [bedSchema], // array of beds 1 to `sharing` capacity
-  laundryService: { type: Boolean, default: true } // Auto-assigned by block
+  laundryService: { type: Boolean, default: true }, // Auto-assigned by block
+  isDeleted: { type: Boolean, default: false },
+  deletedAt: { type: Date, default: null },
+  deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
 }, { timestamps: true });
 
 // Ensure uniqueness of room per block

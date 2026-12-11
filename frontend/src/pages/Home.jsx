@@ -1,12 +1,38 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useNavigate } from 'react-router-dom';
-import { Clock, CheckCircle, AlertTriangle } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useSocket } from '../context/SocketContext';
+import { Clock, CheckCircle, AlertTriangle, Megaphone, Mail } from 'lucide-react';
+
+const SUPPORT_TOPICS = [
+  'Room Booking',
+  'Payment Issues',
+  'Refund Issues',
+  'Laundry Services',
+  'Mess Services',
+  'Room Maintenance',
+  'Other Hostel Queries'
+];
 
 export default function Home() {
   const [slotInfo, setSlotInfo] = useState({ isOpen: false });
   const [timeRemaining, setTimeRemaining] = useState(null);
+  const [announcements, setAnnouncements] = useState([]);
+  const [supportTopic, setSupportTopic] = useState(SUPPORT_TOPICS[0]);
+  const [studentEmail, setStudentEmail] = useState('');
+  const { user } = useAuth();
   const navigate = useNavigate();
+  const socket = useSocket();
+
+  useEffect(() => {
+    setStudentEmail(user?.email || '');
+    api.get('/student/profile')
+      .then(({ data }) => {
+        if (data?.email) setStudentEmail(data.email);
+      })
+      .catch(() => {});
+  }, [user]);
 
   useEffect(() => {
     const fetchSlot = async () => {
@@ -17,11 +43,26 @@ export default function Home() {
         console.error('Failed to fetch slot', err);
       }
     };
+    const fetchAnnouncements = async () => {
+      try {
+        const { data } = await api.get('/student/announcements');
+        setAnnouncements(data.slice(0, 5));
+      } catch (err) {
+        console.error('Failed to fetch announcements', err);
+      }
+    };
     
     fetchSlot();
+    fetchAnnouncements();
     const interval = setInterval(fetchSlot, 10000); // Poll every 10s
-    return () => clearInterval(interval);
-  }, []);
+    if (socket) {
+      socket.on('announcementsChanged', fetchAnnouncements);
+    }
+    return () => {
+      clearInterval(interval);
+      if (socket) socket.off('announcementsChanged', fetchAnnouncements);
+    };
+  }, [socket]);
 
   useEffect(() => {
     if (!slotInfo.isOpen && slotInfo.openTime) {
@@ -63,9 +104,15 @@ export default function Home() {
             Hostel Room Selection
           </h1>
           
-          <p className="text-lg text-slate-600 mb-10 max-w-2xl mx-auto">
-            Welcome to the HBS Portal. Fair and transparent room booking awaits.
+          <p className="text-lg text-slate-600 mb-4 max-w-2xl mx-auto">
+            Welcome to HostelEase – Room Booking &amp; Management Platform. Fair and transparent room booking awaits.
           </p>
+          {studentEmail && (
+            <p className="text-xs text-slate-500 mb-8 inline-flex items-center gap-1.5 bg-white/80 px-3.5 py-1.5 rounded-full border border-slate-200">
+              <Mail size={13} className="text-primary-600" />
+              Registered Email: <span className="font-mono font-semibold text-slate-700">{studentEmail}</span>
+            </p>
+          )}
 
           {!slotInfo.isOpen ? (
             <div className="bg-white/60 p-8 rounded-2xl inline-block shadow-sm border border-slate-100 min-w-[300px]">
@@ -103,6 +150,90 @@ export default function Home() {
               </button>
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Hostel Announcements */}
+      <div className="mt-8 bg-white rounded-3xl p-6 border border-slate-200 shadow-sm">
+        <div className="flex items-center gap-2.5 mb-4">
+          <div className="p-2 bg-primary-50 text-primary-600 rounded-xl">
+            <Megaphone size={20} />
+          </div>
+          <h2 className="text-xl font-bold text-slate-800">Hostel Announcements</h2>
+        </div>
+
+        {announcements.length === 0 ? (
+          <p className="text-sm text-slate-500 py-4">No hostel announcements at this time.</p>
+        ) : (
+          <div className="space-y-3">
+            {announcements.map((a) => (
+              <div key={a._id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold text-slate-800 text-sm">{a.title}</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                      a.priority === 'Urgent'
+                        ? 'bg-red-100 text-red-700'
+                        : a.priority === 'Important'
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-slate-200 text-slate-700'
+                    }`}>
+                      {a.priority}
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-600 mt-1">{a.message}</p>
+                </div>
+                <span className="text-xs text-slate-400 whitespace-nowrap">
+                  {new Date(a.publishDate || a.createdAt).toLocaleDateString('en-IN')}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Contact HostelEase Administration */}
+      <div className="mt-8 bg-white rounded-3xl p-6 border border-slate-200 shadow-sm">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-primary-50 text-primary-600 rounded-xl">
+                <Mail size={20} />
+              </div>
+              <h2 className="text-xl font-bold text-slate-800">Contact HostelEase Administration</h2>
+            </div>
+            <p className="text-sm text-slate-600">
+              <span className="font-semibold">Support:</span> Contact Admin for assistance with hostel-related issues.
+            </p>
+            <p className="text-sm text-slate-700">
+              <span className="font-semibold">Email:</span>{' '}
+              <a
+                href={`mailto:admin.hostelease@gmail.com?subject=${encodeURIComponent(`HostelEase Student Support Request - ${supportTopic}`)}`}
+                className="text-primary-600 hover:underline font-medium"
+              >
+                admin.hostelease@gmail.com
+              </a>
+            </p>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <select
+              value={supportTopic}
+              onChange={(e) => setSupportTopic(e.target.value)}
+              className="px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
+              aria-label="Support topic"
+            >
+              {SUPPORT_TOPICS.map((t) => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </select>
+            <a
+              href={`mailto:admin.hostelease@gmail.com?subject=${encodeURIComponent(`HostelEase Student Support Request - ${supportTopic}`)}`}
+              className="inline-flex items-center justify-center gap-2 bg-primary-600 hover:bg-primary-700 text-white font-bold px-4 py-2 rounded-xl text-sm transition-colors shadow-sm"
+            >
+              <Mail size={16} /> Contact Admin
+            </a>
+          </div>
         </div>
       </div>
     </div>

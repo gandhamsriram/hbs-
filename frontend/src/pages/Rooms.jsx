@@ -1,17 +1,26 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useNavigate } from 'react-router-dom';
-import { ChevronRight, ArrowLeft } from 'lucide-react';
+import { ChevronRight, ArrowLeft, Search } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
+import { formatINR, getRoomPrice } from '../utils/pricing';
 
 export default function Rooms() {
   const [step, setStep] = useState(1);
-  const [filters, setFilters] = useState({ gender: '', type: '', sharing: '' });
+  const [filters, setFilters] = useState({ gender: '', sharing: '', typeDesc: '' });
+  const [availability, setAvailability] = useState([]);
+  const [availLoading, setAvailLoading] = useState(false);
   const [rooms, setRooms] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [selectedBed, setSelectedBed] = useState(null); // { roomId, bedNumber }
-  
+  const [selectedBed, setSelectedBed] = useState(null);
+
+  // Search & filters
+  const [searchQuery, setSearchQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState('ALL');
+  const [blockFilter, setBlockFilter] = useState('');
+  const [sortBy, setSortBy] = useState('price_asc');
+
   const navigate = useNavigate();
   const socket = useSocket();
 
@@ -31,63 +40,36 @@ export default function Rooms() {
     checkExistingBooking();
   }, [navigate]);
 
-  useEffect(() => {
-    if (!socket) return;
-
-    const handleRevoked = (data) => {
-      setRooms(prevRooms => prevRooms.map(room => {
-        if (room._id === data.roomId) {
-          return {
-            ...room,
-            beds: room.beds.map(b => b.bedNumber === data.bedNumber ? { ...b, status: 'Available' } : b)
-          };
-        }
-        return room;
-      }));
-    };
-
-    const handleBooked = (data) => {
-      setRooms(prevRooms => prevRooms.map(room => {
-        if (room._id === data.roomId) {
-          return {
-            ...room,
-            beds: room.beds.map(b => b.bedNumber === data.bedNumber ? { ...b, status: 'Booked' } : b)
-          };
-        }
-        return room;
-      }));
-      if (selectedBed && selectedBed.roomId === data.roomId && selectedBed.bedNumber === data.bedNumber) {
-        setSelectedBed(null);
-        alert('The bed you selected was just booked by someone else!');
-      }
-    };
-
-    socket.on('bookingRevoked', handleRevoked);
-    socket.on('roomBooked', handleBooked);
-
-    return () => {
-      socket.off('bookingRevoked', handleRevoked);
-      socket.off('roomBooked', handleBooked);
-    };
-  }, [socket, selectedBed]);
-
-  const handleGenderSelect = (gender) => {
-    setFilters(prev => ({ ...prev, gender }));
-    setStep(2);
+  const fetchSharingAvailability = async (gender) => {
+    if (!gender) return;
+    setAvailLoading(true);
+    setError('');
+    try {
+      const { data } = await api.get('/student/rooms/availability', {
+        params: { gender }
+      });
+      setAvailability(data);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to load room availability');
+    } finally {
+      setAvailLoading(false);
+    }
   };
 
-  const handleTypeSelect = (typeDesc, type, sharing) => {
-    setFilters(prev => ({ ...prev, type, sharing, typeDesc }));
-    setStep(3);
-    fetchRooms(filters.gender, type, sharing);
-  };
-
-  const fetchRooms = async (gender, type, sharing) => {
+  const fetchRooms = async (gender, sharing, overrides = {}) => {
+    if (!gender || !sharing) return;
     setLoading(true);
     setError('');
     try {
       const { data } = await api.get('/student/rooms/available', {
-        params: { gender, type, sharing }
+        params: {
+          gender,
+          sharing,
+          type: overrides.type ?? typeFilter,
+          block: overrides.block ?? blockFilter,
+          search: overrides.search ?? searchQuery,
+          sort: overrides.sort ?? sortBy
+        }
       });
       setRooms(data);
     } catch (err) {
@@ -97,16 +79,88 @@ export default function Rooms() {
     }
   };
 
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleRevoked = () => {
+      if (filters.gender) fetchSharingAvailability(filters.gender);
+      if (step === 3 && filters.gender && filters.sharing) {
+        fetchRooms(filters.gender, filters.sharing);
+      }
+    };
+
+    const handleBooked = (data) => {
+      if (selectedBed && selectedBed.roomId === data.roomId && selectedBed.bedNumber === data.bedNumber) {
+        setSelectedBed(null);
+        alert('The bed you selected was just booked by someone else!');
+      }
+      if (filters.gender) fetchSharingAvailability(filters.gender);
+      if (step === 3 && filters.gender && filters.sharing) {
+        fetchRooms(filters.gender, filters.sharing);
+      }
+    };
+
+    const handleRoomUpdated = (updatedRoom) => {
+      if (!updatedRoom?._id) return;
+      setRooms(prevRooms => prevRooms.map(room =>
+        room._id === updatedRoom._id ? { ...room, ...updatedRoom } : room
+      ));
+      if (filters.gender) fetchSharingAvailability(filters.gender);
+    };
+
+    const handleRoomsChanged = () => {
+      if (filters.gender) fetchSharingAvailability(filters.gender);
+      if (step === 3 && filters.gender && filters.sharing) {
+        fetchRooms(filters.gender, filters.sharing);
+      }
+    };
+
+    socket.on('bookingRevoked', handleRevoked);
+    socket.on('roomBooked', handleBooked);
+    socket.on('roomUpdated', handleRoomUpdated);
+    socket.on('roomsChanged', handleRoomsChanged);
+    socket.on('roomDeleted', handleRoomsChanged);
+
+    return () => {
+      socket.off('bookingRevoked', handleRevoked);
+      socket.off('roomBooked', handleBooked);
+      socket.off('roomUpdated', handleRoomUpdated);
+      socket.off('roomsChanged', handleRoomsChanged);
+      socket.off('roomDeleted', handleRoomsChanged);
+    };
+  }, [socket, selectedBed, filters.gender, filters.sharing, step]);
+
+  const handleGenderSelect = (gender) => {
+    setFilters({ gender, sharing: '', typeDesc: '' });
+    setSelectedBed(null);
+    setStep(2);
+    fetchSharingAvailability(gender);
+  };
+
+  const handleSharingSelect = (sharing) => {
+    setFilters(prev => ({ ...prev, sharing, typeDesc: `${sharing} Sharing` }));
+    setSelectedBed(null);
+    setStep(3);
+    fetchRooms(filters.gender, sharing);
+  };
+
   const confirmSelection = async () => {
     if (!selectedBed) return;
     setLoading(true);
     try {
-      const { data } = await api.post('/student/bookings/select', {
+      await api.post('/student/bookings/select', {
         roomId: selectedBed.roomId,
         bedNumber: selectedBed.bedNumber
       });
-      // Pass data to checkout
-      navigate('/checkout', { state: { selectedBed, typeDesc: filters.typeDesc, roomNum: selectedBed.roomNumber, type: filters.type, sharing: filters.sharing } });
+      navigate('/checkout', {
+        state: {
+          selectedBed,
+          typeDesc: `${selectedBed.sharing} Sharing ${selectedBed.type}`,
+          roomNum: selectedBed.roomNumber,
+          type: selectedBed.type,
+          sharing: selectedBed.sharing
+        }
+      });
     } catch (err) {
       if (err.response?.data?.message === 'You already have a confirmed booking.') {
         alert('You already booked your room');
@@ -153,39 +207,111 @@ export default function Rooms() {
         )}
 
         {step === 2 && (
-          <div className="animate-fade-in text-center mt-8">
-            <button onClick={() => setStep(1)} className="absolute top-8 left-8 text-slate-400 hover:text-slate-800 flex items-center gap-1">
+          <div className="animate-fade-in relative pt-6">
+            <button onClick={() => setStep(1)} className="text-slate-400 hover:text-slate-800 flex items-center gap-1 mb-4">
               <ArrowLeft size={18}/> Back
             </button>
-            <h2 className="text-3xl font-bold text-slate-800 mb-8">Select Room Type</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 max-w-3xl mx-auto">
-               {[
-                 { desc: '4 Sharing AC', type: 'AC', sharing: 4 },
-                 { desc: '4 Sharing Non-AC', type: 'Non-AC', sharing: 4 },
-                 { desc: '2 Sharing AC', type: 'AC', sharing: 2 },
-                 { desc: '2 Sharing Non-AC', type: 'Non-AC', sharing: 2 },
-               ].map(opt => (
-                 <button 
-                  key={opt.desc}
-                  onClick={() => handleTypeSelect(opt.desc, opt.type, opt.sharing)}
-                  className="bg-white border-2 border-slate-200 hover:border-primary-500 hover:shadow-xl p-6 rounded-2xl transition-all font-bold text-slate-700 text-lg flex items-center justify-between"
-                >
-                  {opt.desc} <ChevronRight size={20} className="text-primary-400"/>
-                </button>
-               ))}
-            </div>
+            <h2 className="text-3xl font-bold text-slate-800 mb-2 text-center">Select Sharing Type</h2>
+            <p className="text-slate-500 text-center mb-8">Live room availability for {filters.gender} students</p>
+
+            {availLoading ? (
+              <p className="text-center text-slate-500 py-12">Loading sharing availability...</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 max-w-4xl mx-auto">
+                {availability.map(item => {
+                  const isSoldOut = item.availableRooms === 0;
+                  const priceLabel =
+                    item.minPrice === null
+                      ? '—'
+                      : item.minPrice === item.maxPrice
+                        ? formatINR(item.minPrice)
+                        : `${formatINR(item.minPrice)} – ${formatINR(item.maxPrice)}`;
+
+                  return (
+                    <button
+                      key={item.sharing}
+                      disabled={isSoldOut}
+                      onClick={() => handleSharingSelect(item.sharing)}
+                      className={`text-left p-6 rounded-2xl border-2 transition-all flex flex-col justify-between gap-4 ${
+                        isSoldOut
+                          ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed opacity-75'
+                          : 'bg-white border-slate-200 hover:border-primary-500 hover:shadow-xl text-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-xl font-bold">{item.sharing} Sharing</h3>
+                          <p className={`text-sm font-semibold mt-1 ${isSoldOut ? 'text-red-500' : 'text-emerald-600'}`}>
+                            {isSoldOut
+                              ? 'Sold Out (0 Available)'
+                              : `${item.availableRooms} Available ${item.availableRooms === 1 ? 'Room' : 'Rooms'}`}
+                          </p>
+                        </div>
+                        {!isSoldOut && <ChevronRight size={20} className="text-primary-500 shrink-0 mt-1" />}
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-sm">
+                        <span className="text-slate-500">Room Rate</span>
+                        <span className="font-mono font-bold text-primary-700">{priceLabel}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
         {step === 3 && (
           <div className="animate-slide-up">
-            <div className="flex justify-between items-center mb-6">
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
               <button onClick={() => setStep(2)} className="text-slate-400 hover:text-slate-800 flex items-center gap-1">
                 <ArrowLeft size={18}/> Back
               </button>
               <h2 className="text-2xl font-bold text-slate-800">
                 {filters.gender} • {filters.typeDesc}
               </h2>
+            </div>
+
+            {/* Advanced Search & Filters Bar */}
+            <div className="bg-white/80 border border-slate-200 rounded-2xl p-4 mb-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="relative lg:col-span-2">
+                <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search room no. or block..."
+                  className="w-full pl-9 pr-3 py-2 border rounded-lg text-sm"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    fetchRooms(filters.gender, filters.sharing, { search: e.target.value });
+                  }}
+                />
+              </div>
+              <select
+                className="px-3 py-2 border rounded-lg text-sm bg-white"
+                value={typeFilter}
+                onChange={(e) => {
+                  setTypeFilter(e.target.value);
+                  fetchRooms(filters.gender, filters.sharing, { type: e.target.value });
+                }}
+              >
+                <option value="ALL">All Types (AC/Non-AC)</option>
+                <option value="AC">AC Only</option>
+                <option value="Non-AC">Non-AC Only</option>
+              </select>
+              <select
+                className="px-3 py-2 border rounded-lg text-sm bg-white"
+                value={sortBy}
+                onChange={(e) => {
+                  setSortBy(e.target.value);
+                  fetchRooms(filters.gender, filters.sharing, { sort: e.target.value });
+                }}
+              >
+                <option value="price_asc">Lowest Price</option>
+                <option value="price_desc">Highest Price</option>
+                <option value="available_desc">Most Available Beds</option>
+              </select>
             </div>
             
             {loading && <p className="text-center text-slate-500 py-12">Loading availability...</p>}
@@ -195,25 +321,46 @@ export default function Rooms() {
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {rooms.map(room => (
+              {rooms.map(room => {
+                const availableBedsCount = room.beds.filter(b => b.status === 'Available').length;
+                const roomPrice = getRoomPrice(room.sharing, room.type, room.price);
+                return (
                 <div key={room._id} className="bg-white border border-slate-200 rounded-2xl p-6 hover:shadow-md transition-shadow">
-                  <div className="flex justify-between items-start mb-4">
+                  <div className="flex justify-between items-start gap-2 mb-3">
                     <div>
                       <h3 className="text-xl font-bold text-slate-800">Room {room.roomNumber}</h3>
-                      <p className="text-sm text-slate-500">Block {room.block}</p>
+                      <p className="text-sm text-slate-500">
+                        Block {room.block} • <span className="font-medium text-slate-700">{room.type}</span>
+                      </p>
                     </div>
+                    <span className="bg-primary-50 text-primary-700 border border-primary-100 px-3 py-1 rounded-lg text-sm font-bold font-mono shrink-0">
+                      {formatINR(roomPrice)}
+                    </span>
+                  </div>
+
+                  <div className="mb-3">
+                    <p className="text-xs font-semibold text-emerald-700 bg-emerald-50 inline-block px-2.5 py-1 rounded-full">
+                      {availableBedsCount} of {room.sharing} beds available
+                    </p>
                   </div>
                   
-                  <div className="grid grid-cols-2 gap-3 mt-4">
+                  <div className="grid grid-cols-2 gap-3 mt-3">
                     {room.beds.map(bed => {
-                      const isAvailable = bed.status !== 'Booked';
+                      const isAvailable = bed.status === 'Available';
                       const isSelected = selectedBed?.roomId === room._id && selectedBed?.bedNumber === bed.bedNumber;
                       
                       return (
                         <button
                           key={bed.bedNumber}
                           disabled={!isAvailable}
-                          onClick={() => setSelectedBed({ roomId: room._id, bedNumber: bed.bedNumber, roomNumber: room.roomNumber })}
+                          onClick={() => setSelectedBed({
+                            roomId: room._id,
+                            bedNumber: bed.bedNumber,
+                            roomNumber: room.roomNumber,
+                            price: roomPrice,
+                            type: room.type,
+                            sharing: room.sharing
+                          })}
                           className={`py-3 px-2 rounded-xl border-2 font-medium text-sm transition-all flex flex-col items-center justify-center ${
                             !isAvailable 
                               ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-60' 
@@ -231,7 +378,8 @@ export default function Rooms() {
                     })}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {selectedBed && (
