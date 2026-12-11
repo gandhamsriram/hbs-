@@ -22,7 +22,7 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.3.2",
     "nodemailer": "^10.6.6",
-    "pdfkit": "^0.21.0",
+    "pdfkit": "^0.15.0",
     "socket.io": "^4.8.3"
   }
 }

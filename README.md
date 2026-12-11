@@ -322,3 +322,17 @@ Upon connecting to MongoDB, the backend automatically seeds two user accounts fo
 ### Frontend (`/frontend`)
 * `npm run dev` - Starts Vite dev server.
 * `npm run build` - Compiles production static assets to `/dist`.
+
+---
+
+## 🚀 Live Vercel Deployments
+
+* **Frontend (Student & Admin Portals):** https://frontend-five-virid-39.vercel.app
+* **Backend API:** https://backend-pi-three-13.vercel.app
+
+### Environment Connections
+- **Frontend (`VITE_API_URL`)**: `https://backend-pi-three-13.vercel.app/api`
+- **Backend (`CLIENT_URL`)**: `https://frontend-five-virid-39.vercel.app`
+- **Backend (`MONGO_URI`, `JWT_SECRET`, `ADMIN_ID`, `ADMIN_PASSWORD`, `ADMIN_EMAIL`)**: Configured in Vercel Production Environment Variables.
+
+> Note: If Vercel Deployment Protection (`Vercel Authentication`) is enabled on your Vercel project settings, disable it in **Vercel Dashboard → Project → Settings → Deployment Protection** so public students can access the frontend and API without signing into Vercel.
