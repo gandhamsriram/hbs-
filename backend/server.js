@@ -140,6 +140,10 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/student', require('./routes/student'));
 app.use('/api/admin', require('./routes/admin'));
 
+app.get('/', (req, res) => {
+  res.json({ status: 'ok', service: 'HostelEase Backend API', health: '/health' });
+});
+
 app.get('/health', (req, res) => res.send('Server is healthy'));
 
 const PORT = process.env.PORT || 5000;
