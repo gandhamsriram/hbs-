@@ -574,7 +574,8 @@ exports.getAdminLaundryRequests = async (req, res) => {
 const VALID_LAUNDRY_TRANSITIONS = {
   SUBMITTED: 'WASHING',
   WASHING: 'WASH COMPLETED',
-  'WASH COMPLETED': 'READY FOR COLLECTION'
+  'WASH COMPLETED': 'READY FOR COLLECTION',
+  'READY FOR COLLECTION': 'COLLECTED'
 };
 
 exports.updateLaundryRequestStatus = async (req, res) => {
@@ -588,10 +589,7 @@ exports.updateLaundryRequestStatus = async (req, res) => {
     const expectedNext = VALID_LAUNDRY_TRANSITIONS[requestDoc.status];
     if (!expectedNext || nextStatus !== expectedNext) {
       return res.status(400).json({
-        message:
-          requestDoc.status === 'READY FOR COLLECTION'
-            ? 'Use QR code or Collection PIN verification to mark laundry as COLLECTED.'
-            : `Invalid status transition from ${requestDoc.status} to ${nextStatus}.`
+        message: `Invalid status transition from ${requestDoc.status} to ${nextStatus}.`
       });
     }
 
@@ -714,26 +712,19 @@ exports.updateLaundryRequestStatus = async (req, res) => {
     }
 
     if (nextStatus === 'READY FOR COLLECTION') {
-      const rawToken = crypto.randomBytes(16).toString('hex');
-      const tokenHash = hashCollectionToken(rawToken);
-      const pin = String(crypto.randomInt(100000, 1000000));
-
       const updated = await LaundryRequest.findOneAndUpdate(
         { _id: requestDoc._id, status: 'WASH COMPLETED' },
         {
           $set: {
             status: 'READY FOR COLLECTION',
-            collectionReadyAt: now,
-            collectionTokenRaw: rawToken,
-            collectionTokenHash: tokenHash,
-            collectionPin: pin
+            collectionReadyAt: now
           },
           $push: {
             statusHistory: {
               status: 'READY FOR COLLECTION',
               timestamp: now,
               updatedBy: req.user.id,
-              note: 'Laundry ready for collection; QR code & PIN generated'
+              note: 'Laundry ready for collection'
             }
           }
         },
@@ -749,7 +740,7 @@ exports.updateLaundryRequestStatus = async (req, res) => {
         recipientRole: 'student',
         link: '/laundry',
         title: 'Laundry Ready for Collection',
-        message: `Your laundry (${updated.requestId}) is ready for collection. Open Laundry Services to view your QR code / PIN.`,
+        message: `Your laundry (${updated.requestId}) is ready for collection at the laundry counter.`,
         type: 'success'
       });
 
@@ -760,124 +751,49 @@ exports.updateLaundryRequestStatus = async (req, res) => {
 
       return res.json({ message: 'Laundry marked as READY FOR COLLECTION.', request: updated });
     }
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
-};
 
-exports.verifyLaundryCollection = async (req, res) => {
-  try {
-    let { requestId, token, pin } = req.body || {};
-
-    // Allow QR payload JSON string like {"requestId":"LND-...","token":"..."}
-    if (typeof token === 'string' && token.trim().startsWith('{')) {
-      try {
-        const parsed = JSON.parse(token.trim());
-        requestId = requestId || parsed.requestId;
-        token = parsed.token;
-      } catch (_) {
-        // Treat as raw token string
-      }
-    }
-
-    if (!requestId && !token) {
-      return res.status(400).json({ message: 'Provide Request ID with Collection PIN or scan a valid QR token.' });
-    }
-
-    let requestDoc = null;
-    if (requestId) {
-      requestDoc = await LaundryRequest.findOne({ requestId: String(requestId).trim() });
-    } else if (token) {
-      const candidateHash = hashCollectionToken(String(token).trim());
-      requestDoc = await LaundryRequest.findOne({ collectionTokenHash: candidateHash });
-    }
-
-    if (!requestDoc) {
-      return res.status(404).json({ message: 'Matching laundry request not found.' });
-    }
-
-    if (requestDoc.status === 'COLLECTED') {
-      return res.status(409).json({ message: 'This laundry request has already been collected.' });
-    }
-
-    if (requestDoc.status !== 'READY FOR COLLECTION') {
-      return res.status(400).json({
-        message: `Collection cannot be verified while status is ${requestDoc.status}. Request must be READY FOR COLLECTION.`
-      });
-    }
-
-    let verified = false;
-    if (token && requestDoc.collectionTokenHash) {
-      const suppliedHash = hashCollectionToken(String(token).trim());
-      const bufA = Buffer.from(suppliedHash, 'hex');
-      const bufB = Buffer.from(requestDoc.collectionTokenHash, 'hex');
-      if (bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB)) {
-        verified = true;
-      }
-    } else if (pin && requestDoc.collectionPin) {
-      const suppliedPin = String(pin).trim();
-      const expectedPin = String(requestDoc.collectionPin);
-      if (
-        suppliedPin.length === expectedPin.length &&
-        crypto.timingSafeEqual(Buffer.from(suppliedPin), Buffer.from(expectedPin))
-      ) {
-        verified = true;
-      }
-    }
-
-    if (!verified) {
-      return res.status(401).json({ message: 'Invalid QR token or Collection PIN. Verification failed.' });
-    }
-
-    const now = new Date();
-    req.previousState = { status: requestDoc.status };
-
-    const updated = await LaundryRequest.findOneAndUpdate(
-      { _id: requestDoc._id, status: 'READY FOR COLLECTION' },
-      {
-        $set: {
-          status: 'COLLECTED',
-          collectedAt: now,
-          collectedByAdminId: req.user.id,
-          collectedByAdminUserId: req.user.userId || 'admin',
-          collectionTokenHash: null,
-          collectionTokenRaw: null,
-          collectionPin: null
-        },
-        $push: {
-          statusHistory: {
+    if (nextStatus === 'COLLECTED') {
+      const updated = await LaundryRequest.findOneAndUpdate(
+        { _id: requestDoc._id, status: 'READY FOR COLLECTION' },
+        {
+          $set: {
             status: 'COLLECTED',
-            timestamp: now,
-            updatedBy: req.user.id,
-            note: `Collected & verified by ${req.user.userId || 'admin'}`
+            collectedAt: now,
+            collectedByAdminId: req.user.id,
+            collectedByAdminUserId: req.user.userId || 'admin'
+          },
+          $push: {
+            statusHistory: {
+              status: 'COLLECTED',
+              timestamp: now,
+              updatedBy: req.user.id,
+              note: `Collected by student & confirmed by ${req.user.userId || 'admin'}`
+            }
           }
-        }
-      },
-      { new: true }
-    ).select('-collectionTokenHash -collectionTokenRaw');
+        },
+        { new: true }
+      ).select('-collectionTokenHash -collectionTokenRaw');
 
-    if (!updated) {
-      return res.status(409).json({ message: 'Collection was already completed.' });
+      if (!updated) {
+        return res.status(409).json({ message: 'Laundry request status was already updated.' });
+      }
+
+      await Notification.create({
+        studentId: updated.studentId,
+        recipientRole: 'student',
+        link: '/laundry',
+        title: 'Laundry Collected',
+        message: `Your laundry request ${updated.requestId} has been marked as COLLECTED.`,
+        type: 'success'
+      });
+
+      if (req.io) {
+        req.io.emit('laundryUpdated', { studentId: updated.studentId, requestId: updated.requestId });
+        req.io.emit('notificationCreated', { studentId: updated.studentId });
+      }
+
+      return res.json({ message: `Laundry ${updated.requestId} marked as COLLECTED.`, request: updated });
     }
-
-    await Notification.create({
-      studentId: updated.studentId,
-      recipientRole: 'student',
-      link: '/laundry',
-      title: 'Laundry Collected',
-      message: `Your laundry request ${updated.requestId} has been verified and marked as COLLECTED.`,
-      type: 'success'
-    });
-
-    if (req.io) {
-      req.io.emit('laundryUpdated', { studentId: updated.studentId, requestId: updated.requestId });
-      req.io.emit('notificationCreated', { studentId: updated.studentId });
-    }
-
-    res.json({
-      message: `Laundry ${updated.requestId} verified and marked as COLLECTED.`,
-      request: updated
-    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

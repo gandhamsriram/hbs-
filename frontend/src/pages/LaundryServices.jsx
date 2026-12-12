@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import QRCode from 'qrcode';
 import api from '../services/api';
 import { useSocket } from '../context/SocketContext';
 import {
@@ -9,7 +8,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  QrCode,
   Loader2,
   X,
   History
@@ -24,45 +22,6 @@ const STATUS_BADGE = {
   'READY FOR COLLECTION': 'bg-amber-100 text-amber-800 border-amber-200',
   COLLECTED: 'bg-emerald-100 text-emerald-700 border-emerald-200'
 };
-
-function QrCollectionCard({ request }) {
-  const [qrUrl, setQrUrl] = useState('');
-
-  useEffect(() => {
-    if (!request.collectionTokenRaw) return;
-    const payload = JSON.stringify({ requestId: request.requestId, token: request.collectionTokenRaw });
-    QRCode.toDataURL(payload, { width: 180, margin: 1 })
-      .then(setQrUrl)
-      .catch(() => setQrUrl(''));
-  }, [request.requestId, request.collectionTokenRaw]);
-
-  return (
-    <div className="mt-4 p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-center gap-4">
-      <div className="bg-white p-2 rounded-xl border border-amber-200 shrink-0">
-        {qrUrl ? (
-          <img src={qrUrl} alt={`Collection QR for ${request.requestId}`} className="w-36 h-36" />
-        ) : (
-          <div className="w-36 h-36 flex items-center justify-center text-slate-400">
-            <QrCode size={40} />
-          </div>
-        )}
-      </div>
-      <div className="text-sm space-y-1.5 text-center sm:text-left">
-        <div className="font-bold text-amber-900 flex items-center justify-center sm:justify-start gap-1.5">
-          <QrCode size={16} /> Ready for Collection
-        </div>
-        <p className="text-xs text-amber-800">
-          Show this QR code or Collection PIN to the laundry administrator to collect your clothes.
-        </p>
-        {request.collectionPin && (
-          <div className="inline-block mt-1 px-3 py-1.5 rounded-lg bg-white border border-amber-300 font-mono text-base font-bold tracking-widest text-slate-800">
-            PIN: {request.collectionPin}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
 
 export default function LaundryServices() {
   const [summary, setSummary] = useState(null);
@@ -251,7 +210,11 @@ export default function LaundryServices() {
                     })}
                   </div>
 
-                  {req.status === 'READY FOR COLLECTION' && <QrCollectionCard request={req} />}
+                  {req.status === 'READY FOR COLLECTION' && (
+                    <div className="mt-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium">
+                      Your laundry is ready for collection. Please visit the laundry counter to collect your clothes.
+                    </div>
+                  )}
                 </div>
               );
             })}

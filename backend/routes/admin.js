@@ -43,7 +43,6 @@ router.post('/laundry/subscriptions/:id/undo-wash', adminActionLogger('UNDO_LAUN
 router.get('/laundry/subscriptions/:id/history', laundryController.getWashHistory);
 router.get('/laundry/requests', laundryController.getAdminLaundryRequests);
 router.put('/laundry/requests/:id/status', adminActionLogger('UPDATE_LAUNDRY_STATUS'), laundryController.updateLaundryRequestStatus);
-router.post('/laundry/verify-collection', adminActionLogger('VERIFY_LAUNDRY_COLLECTION'), laundryController.verifyLaundryCollection);
 
 router.get('/notifications', adminExtraController.getAdminNotifications);
 router.put('/notifications/read', adminExtraController.markAdminNotificationsRead);

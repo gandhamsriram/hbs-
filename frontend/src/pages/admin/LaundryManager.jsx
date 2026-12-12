@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   PlusCircle,
   AlertCircle,
-  QrCode,
   Search,
   Loader2,
   X,
@@ -58,13 +57,6 @@ export default function LaundryManager() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [tab, setTab] = useState('requests');
-
-  // QR / PIN Collection Verification modal
-  const [verifyModalOpen, setVerifyModalOpen] = useState(false);
-  const [verifyReqId, setVerifyReqId] = useState('');
-  const [verifyPin, setVerifyPin] = useState('');
-  const [verifyToken, setVerifyToken] = useState('');
-  const [verifying, setVerifying] = useState(false);
 
   // Record Wash, Undo Wash & Wash History modals
   const [recordTarget, setRecordTarget] = useState(null);
@@ -195,34 +187,6 @@ export default function LaundryManager() {
       setErr(e.response?.data?.message || 'Failed to update status.');
     } finally {
       setActionId(null);
-    }
-  };
-
-  const openVerifyModal = (reqObj = null) => {
-    setVerifyReqId(reqObj?.requestId || '');
-    setVerifyPin('');
-    setVerifyToken('');
-    setVerifyModalOpen(true);
-  };
-
-  const handleVerifyCollection = async (e) => {
-    e.preventDefault();
-    setVerifying(true);
-    setMsg('');
-    setErr('');
-    try {
-      const { data } = await api.post('/admin/laundry/verify-collection', {
-        requestId: verifyReqId.trim() || undefined,
-        pin: verifyPin.trim() || undefined,
-        token: verifyToken.trim() || undefined
-      });
-      setMsg(data.message);
-      setVerifyModalOpen(false);
-      await fetchData();
-    } catch (e2) {
-      setErr(e2.response?.data?.message || 'Verification failed.');
-    } finally {
-      setVerifying(false);
     }
   };
 
@@ -406,10 +370,11 @@ export default function LaundryManager() {
                             {r.status === 'READY FOR COLLECTION' && (
                               <button
                                 type="button"
-                                onClick={() => openVerifyModal(r)}
-                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                                disabled={actionId === r._id}
+                                onClick={() => handleAdvanceStatus(r._id, 'COLLECTED')}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
                               >
-                                <QrCode size={13} /> Mark as Collected
+                                Mark as Collected
                               </button>
                             )}
                             {r.status === 'COLLECTED' && (
@@ -606,75 +571,6 @@ export default function LaundryManager() {
           </div>
         )}
       </div>
-
-      {/* Collection QR / PIN Verification Modal */}
-      {verifyModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4 animate-fade-in">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-                <QrCode size={20} className="text-primary-600" /> Verify Laundry Collection
-              </h3>
-              <button type="button" onClick={() => setVerifyModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
-            </div>
-            <p className="text-xs text-slate-500">
-              Enter the Request ID and 6-digit Collection PIN shown by the student, or paste the scanned QR code payload.
-            </p>
-            <form onSubmit={handleVerifyCollection} className="space-y-3 text-sm">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Request ID</label>
-                <input
-                  type="text"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
-                  value={verifyReqId}
-                  onChange={(e) => setVerifyReqId(e.target.value)}
-                  placeholder="LND-2026-XXXXXX"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">6-Digit Collection PIN</label>
-                <input
-                  type="text"
-                  maxLength={6}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono tracking-widest"
-                  value={verifyPin}
-                  onChange={(e) => setVerifyPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="123456"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Or Scanned QR Token / Payload</label>
-                <input
-                  type="text"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono text-xs"
-                  value={verifyToken}
-                  onChange={(e) => setVerifyToken(e.target.value)}
-                  placeholder='{"requestId":"LND-...","token":"..."}'
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setVerifyModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 text-xs font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={verifying}
-                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  {verifying && <Loader2 size={14} className="animate-spin" />}
-                  Confirm Physical Collection
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* Record Wash Confirmation Modal */}
       {recordTarget && (
