@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import { useSocket } from '../context/SocketContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { LifeBuoy, Send, CheckCircle2, Clock, AlertCircle, ImagePlus, Mail } from 'lucide-react';
 
 const CATEGORIES = [
@@ -36,7 +36,6 @@ export default function Support() {
     description: '',
     imageAttachment: ''
   });
-  const socket = useSocket();
 
   const fetchComplaints = async () => {
     try {
@@ -51,10 +50,9 @@ export default function Support() {
 
   useEffect(() => {
     fetchComplaints();
-    if (!socket) return;
-    socket.on('complaintsChanged', fetchComplaints);
-    return () => socket.off('complaintsChanged', fetchComplaints);
-  }, [socket]);
+  }, []);
+
+  useRealtimeSync(['complaintsChanged', 'notificationCreated'], fetchComplaints, { intervalMs: 4000 });
 
   const handleImageChange = (e) => {
     const file = e.target.files?.[0];

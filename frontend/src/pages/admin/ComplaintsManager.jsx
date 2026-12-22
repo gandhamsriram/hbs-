@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
-import { useSocket } from '../../context/SocketContext';
+import { useRealtimeSync } from '../../hooks/useRealtimeSync';
 import { LifeBuoy, CheckCircle2, Mail } from 'lucide-react';
 
 export default function ComplaintsManager() {
@@ -8,24 +8,22 @@ export default function ComplaintsManager() {
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({ priority: 'Medium', status: 'Under Review', resolutionRemarks: '' });
-  const socket = useSocket();
 
-  const fetchComplaints = async () => {
-    setLoading(true);
+  const fetchComplaints = async (showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       const { data } = await api.get('/admin/complaints');
       setComplaints(data);
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchComplaints();
-    if (!socket) return;
-    socket.on('complaintsChanged', fetchComplaints);
-    return () => socket.off('complaintsChanged', fetchComplaints);
-  }, [socket]);
+    fetchComplaints(true);
+  }, []);
+
+  useRealtimeSync(['complaintsChanged', 'adminNotificationCreated'], () => fetchComplaints(false), { intervalMs: 4000 });
 
   const handleSave = async (e) => {
     e.preventDefault();

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../services/api';
-import { useSocket } from '../context/SocketContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import {
   Sparkles,
   PlusCircle,
@@ -44,7 +44,6 @@ export default function LaundryServices() {
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-  const socket = useSocket();
 
   const fetchSummary = useCallback(async () => {
     try {
@@ -61,11 +60,7 @@ export default function LaundryServices() {
     fetchSummary();
   }, [fetchSummary]);
 
-  useEffect(() => {
-    if (!socket) return;
-    socket.on('laundryUpdated', fetchSummary);
-    return () => socket.off('laundryUpdated', fetchSummary);
-  }, [socket, fetchSummary]);
+  useRealtimeSync(['laundryUpdated', 'notificationCreated', 'roomBooked', 'bookingRevoked'], fetchSummary);
 
   const handleConfirmSubmit = async (e) => {
     if (e) e.preventDefault();
@@ -300,8 +295,25 @@ export default function LaundryServices() {
                   )}
 
                   {req.status === 'READY FOR COLLECTION' && (
-                    <div className="mt-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium">
-                      Your laundry is ready for collection. Please visit the laundry counter to collect your clothes.
+                    <div className="mt-3 p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-4">
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                          Ready for Collection
+                        </div>
+                        <p className="text-xs text-amber-900">
+                          Share this unique one-time 4-digit code with the laundry administrator when collecting your clothes.
+                        </p>
+                      </div>
+                      {req.collectionPin && (
+                        <div className="px-4 py-2 rounded-xl bg-white border-2 border-amber-400 shadow-sm text-center shrink-0">
+                          <div className="text-[10px] font-bold uppercase tracking-widest text-amber-700">
+                            Collection Code
+                          </div>
+                          <div className="text-2xl font-mono font-extrabold tracking-[0.28em] text-slate-900 pl-1">
+                            {req.collectionPin}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

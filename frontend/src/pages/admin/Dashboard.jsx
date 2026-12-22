@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
-import { useSocket } from '../../context/SocketContext';
+import { useRealtimeSync } from '../../hooks/useRealtimeSync';
 import { formatINR } from '../../utils/pricing';
 import { Users, BedDouble, CheckCircle, Activity, Banknote, DoorOpen, Sparkles, FileDown, BarChart3, Mail } from 'lucide-react';
 
@@ -41,32 +41,16 @@ export default function AdminDashboard() {
     sharingOccupancy: []
   });
   const [logs, setLogs] = useState([]);
-  const socket = useSocket();
 
   useEffect(() => {
     fetchData();
   }, []);
 
-  useEffect(() => {
-    if (!socket) return;
-    const refresh = () => fetchData();
-    socket.on('roomsChanged', refresh);
-    socket.on('roomBooked', refresh);
-    socket.on('bookingRevoked', refresh);
-    socket.on('roomUpdated', refresh);
-    socket.on('roomDeleted', refresh);
-    socket.on('financeUpdated', refresh);
-    socket.on('laundryUpdated', refresh);
-    return () => {
-      socket.off('roomsChanged', refresh);
-      socket.off('roomBooked', refresh);
-      socket.off('bookingRevoked', refresh);
-      socket.off('roomUpdated', refresh);
-      socket.off('roomDeleted', refresh);
-      socket.off('financeUpdated', refresh);
-      socket.off('laundryUpdated', refresh);
-    };
-  }, [socket]);
+  useRealtimeSync(
+    ['roomsChanged', 'roomBooked', 'bookingRevoked', 'roomUpdated', 'roomDeleted', 'financeUpdated', 'laundryUpdated', 'studentsChanged', 'complaintsChanged', 'announcementsChanged', 'slotUpdated'],
+    () => fetchData(),
+    { intervalMs: 4000 }
+  );
 
   const fetchData = async () => {
     try {

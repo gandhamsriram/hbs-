@@ -3,6 +3,7 @@ import api from '../services/api';
 import { useNavigate } from 'react-router-dom';
 import { ChevronRight, ArrowLeft, Search } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { formatINR, getRoomPrice } from '../utils/pricing';
 
 export default function Rooms() {
@@ -129,6 +130,32 @@ export default function Rooms() {
       socket.off('roomDeleted', handleRoomsChanged);
     };
   }, [socket, selectedBed, filters.gender, filters.sharing, step]);
+
+  useRealtimeSync(
+    [],
+    () => {
+      if (filters.gender) {
+        api.get('/student/rooms/availability', { params: { gender: filters.gender } })
+          .then(({ data }) => setAvailability(data))
+          .catch(() => {});
+      }
+      if (step === 3 && filters.gender && filters.sharing) {
+        api.get('/student/rooms/available', {
+          params: {
+            gender: filters.gender,
+            sharing: filters.sharing,
+            type: typeFilter,
+            block: blockFilter,
+            search: searchQuery,
+            sort: sortBy
+          }
+        })
+          .then(({ data }) => setRooms(data))
+          .catch(() => {});
+      }
+    },
+    { intervalMs: 4000, enabled: Boolean(filters.gender) }
+  );
 
   const handleGenderSelect = (gender) => {
     setFilters({ gender, sharing: '', typeDesc: '' });

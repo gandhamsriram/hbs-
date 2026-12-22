@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import api from '../../services/api';
-import { useSocket } from '../../context/SocketContext';
+import { useRealtimeSync } from '../../hooks/useRealtimeSync';
 import {
   Sparkles,
   CheckCircle2,
@@ -85,7 +85,12 @@ export default function LaundryManager() {
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyModalErr, setVerifyModalErr] = useState('');
 
-  const socket = useSocket();
+  // 4-Digit Collection Code Verification modal
+  const [collectTarget, setCollectTarget] = useState(null);
+  const [collectionCodeInput, setCollectionCodeInput] = useState('');
+  const [collectBusy, setCollectBusy] = useState(false);
+  const [collectModalErr, setCollectModalErr] = useState('');
+  const [collectModalSuccess, setCollectModalSuccess] = useState('');
 
   const fetchData = useCallback(async () => {
     try {
@@ -111,11 +116,7 @@ export default function LaundryManager() {
     fetchData();
   }, [fetchData]);
 
-  useEffect(() => {
-    if (!socket) return;
-    socket.on('laundryUpdated', fetchData);
-    return () => socket.off('laundryUpdated', fetchData);
-  }, [socket, fetchData]);
+  useRealtimeSync(['laundryUpdated', 'roomBooked', 'bookingRevoked'], fetchData);
 
   const handleSaveSettings = async (e) => {
     e.preventDefault();
@@ -253,6 +254,46 @@ export default function LaundryManager() {
       setVerifyModalErr(e.response?.data?.message || 'Failed to save verification.');
     } finally {
       setVerifyBusy(false);
+    }
+  };
+
+  const openCollectModal = (reqObj) => {
+    setCollectTarget(reqObj);
+    setCollectionCodeInput('');
+    setCollectModalErr('');
+    setCollectModalSuccess('');
+  };
+
+  const handleVerifyCollectionCode = async (e) => {
+    e.preventDefault();
+    if (!collectTarget || collectBusy) return;
+    const trimmed = collectionCodeInput.trim();
+    if (!/^\d{4}$/.test(trimmed)) {
+      setCollectModalErr('Please enter a valid 4-digit collection code.');
+      return;
+    }
+
+    setCollectBusy(true);
+    setCollectModalErr('');
+    setCollectModalSuccess('');
+    setMsg('');
+    setErr('');
+    try {
+      const { data } = await api.post(`/admin/laundry/requests/${collectTarget._id}/verify-collection`, {
+        code: trimmed
+      });
+      setCollectModalSuccess(data.message || 'VERIFIED / SUCCESS');
+      setMsg(`VERIFIED / SUCCESS — ${collectTarget.requestId} marked as COLLECTED.`);
+      await fetchData();
+      setTimeout(() => {
+        setCollectTarget(null);
+        setCollectionCodeInput('');
+        setCollectModalSuccess('');
+      }, 900);
+    } catch (e2) {
+      setCollectModalErr(e2.response?.data?.message || 'INVALID CODE');
+    } finally {
+      setCollectBusy(false);
     }
   };
 
@@ -492,10 +533,10 @@ export default function LaundryManager() {
                               <button
                                 type="button"
                                 disabled={actionId === r._id}
-                                onClick={() => handleAdvanceStatus(r._id, 'COLLECTED')}
+                                onClick={() => openCollectModal(r)}
                                 className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
                               >
-                                Mark as Collected
+                                Verify Code &amp; Collect
                               </button>
                             )}
                             {r.status === 'COLLECTED' && (
@@ -997,6 +1038,87 @@ export default function LaundryManager() {
           </div>
         </div>
       )}
+      {/* 4-Digit Collection Code Verification Modal */}
+      {collectTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleVerifyCollectionCode}
+            className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4 animate-fade-in"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-slate-800">Verify 4-Digit Collection Code</h3>
+                <p className="text-xs text-slate-500 font-mono">
+                  {collectTarget.requestId} &bull; {collectTarget.rollNumber} (Room {collectTarget.roomNumber})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCollectTarget(null)}
+                disabled={collectBusy}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p className="text-sm text-slate-600">
+              Ask the student for the unique 4-digit collection code displayed in their <strong>Laundry Services</strong> page. This code can be used only once.
+            </p>
+
+            {collectModalErr && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-2">
+                <AlertCircle size={15} className="shrink-0" /> {collectModalErr}
+              </div>
+            )}
+
+            {collectModalSuccess && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center gap-2">
+                <CheckCircle2 size={15} className="shrink-0" /> {collectModalSuccess}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Student 4-Digit Collection Code
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                autoFocus
+                value={collectionCodeInput}
+                onChange={(e) => {
+                  const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4);
+                  setCollectionCodeInput(digitsOnly);
+                  setCollectModalErr('');
+                }}
+                placeholder="Enter 4-digit code"
+                className="w-full px-4 py-3 text-center text-2xl font-mono font-bold tracking-[0.4em] border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setCollectTarget(null)}
+                disabled={collectBusy}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={collectBusy || collectionCodeInput.length !== 4 || Boolean(collectModalSuccess)}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 disabled:opacity-60"
+              >
+                {collectBusy && <Loader2 size={15} className="animate-spin" />}
+                {collectBusy ? 'Verifying...' : 'Verify & Mark Collected'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -1006,6 +1128,87 @@ function MiniStat({ label, value, highlight = false }) {
     <div className={`p-3.5 rounded-xl border ${highlight ? 'bg-amber-50 border-amber-200' : 'bg-white border-slate-200'} shadow-sm`}>
       <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">{label}</div>
       <div className={`text-xl font-bold mt-1 ${highlight ? 'text-amber-700' : 'text-slate-800'}`}>{value}</div>
+      {/* 4-Digit Collection Code Verification Modal */}
+      {collectTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleVerifyCollectionCode}
+            className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4 animate-fade-in"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-slate-800">Verify 4-Digit Collection Code</h3>
+                <p className="text-xs text-slate-500 font-mono">
+                  {collectTarget.requestId} &bull; {collectTarget.rollNumber} (Room {collectTarget.roomNumber})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCollectTarget(null)}
+                disabled={collectBusy}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p className="text-sm text-slate-600">
+              Ask the student for the unique 4-digit collection code displayed in their <strong>Laundry Services</strong> page. This code can be used only once.
+            </p>
+
+            {collectModalErr && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-2">
+                <AlertCircle size={15} className="shrink-0" /> {collectModalErr}
+              </div>
+            )}
+
+            {collectModalSuccess && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center gap-2">
+                <CheckCircle2 size={15} className="shrink-0" /> {collectModalSuccess}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Student 4-Digit Collection Code
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                autoFocus
+                value={collectionCodeInput}
+                onChange={(e) => {
+                  const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4);
+                  setCollectionCodeInput(digitsOnly);
+                  setCollectModalErr('');
+                }}
+                placeholder="Enter 4-digit code"
+                className="w-full px-4 py-3 text-center text-2xl font-mono font-bold tracking-[0.4em] border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setCollectTarget(null)}
+                disabled={collectBusy}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={collectBusy || collectionCodeInput.length !== 4 || Boolean(collectModalSuccess)}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 disabled:opacity-60"
+              >
+                {collectBusy && <Loader2 size={15} className="animate-spin" />}
+                {collectBusy ? 'Verifying...' : 'Verify & Mark Collected'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

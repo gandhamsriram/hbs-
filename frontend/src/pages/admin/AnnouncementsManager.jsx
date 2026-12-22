@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
+import { useRealtimeSync } from '../../hooks/useRealtimeSync';
 import { Megaphone, Plus, Trash2, Pencil } from 'lucide-react';
 
 export default function AnnouncementsManager() {
@@ -8,19 +9,21 @@ export default function AnnouncementsManager() {
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({ title: '', message: '', category: 'General Notice', priority: 'Normal', publishDate: '' });
 
-  const fetchAnnouncements = async () => {
-    setLoading(true);
+  const fetchAnnouncements = async (showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       const { data } = await api.get('/admin/announcements');
       setList(data);
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchAnnouncements();
+    fetchAnnouncements(true);
   }, []);
+
+  useRealtimeSync(['announcementsChanged'], () => fetchAnnouncements(false), { intervalMs: 4000 });
 
   const handleSubmit = async (e) => {
     e.preventDefault();

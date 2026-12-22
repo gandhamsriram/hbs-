@@ -64,6 +64,9 @@ exports.updateLaundryConfig = async (req, res) => {
     }
 
     await settings.save();
+    if (req.io) {
+      req.io.emit('laundryUpdated', { type: 'settings' });
+    }
     res.json({ message: 'Laundry subscription settings updated for future bookings.', settings });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -319,11 +322,37 @@ exports.getWashHistory = async (req, res) => {
 const hashCollectionToken = (token) =>
   crypto.createHash('sha256').update(String(token)).digest('hex');
 
+const generateUniqueCollectionPin = async () => {
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const pin = String(crypto.randomInt(1000, 10000));
+    const pinHash = hashCollectionToken(pin);
+    const conflict = await LaundryRequest.exists({
+      status: 'READY FOR COLLECTION',
+      collectionPinHash: pinHash
+    });
+    if (!conflict) {
+      return { pin, pinHash };
+    }
+  }
+  const fallbackPin = String(crypto.randomInt(1000, 10000));
+  return { pin: fallbackPin, pinHash: hashCollectionToken(fallbackPin) };
+};
+
+const verifyCollectionPinHash = (inputPin, storedHash) => {
+  if (!inputPin || !storedHash) return false;
+  const candidateHash = hashCollectionToken(String(inputPin).trim());
+  const a = Buffer.from(candidateHash, 'hex');
+  const b = Buffer.from(String(storedHash), 'hex');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+};
+
 const sanitizeStudentRequest = (r) => {
   const obj = typeof r.toObject === 'function' ? r.toObject() : { ...r };
   delete obj.collectionTokenHash;
+  delete obj.collectionTokenRaw;
+  delete obj.collectionPinHash;
   if (obj.status !== 'READY FOR COLLECTION') {
-    delete obj.collectionTokenRaw;
     delete obj.collectionPin;
   }
   return obj;
@@ -526,7 +555,7 @@ exports.getAdminLaundryRequests = async (req, res) => {
     const [requests, allStats] = await Promise.all([
       LaundryRequest.find(filter)
         .populate('studentId', 'userId assignedBlock')
-        .select('-collectionTokenHash -collectionTokenRaw')
+        .select('-collectionTokenHash -collectionTokenRaw -collectionPin -collectionPinHash')
         .sort({ createdAt: -1 })
         .lean(),
       LaundryRequest.aggregate([
@@ -655,7 +684,7 @@ exports.updateLaundryRequestStatus = async (req, res) => {
           }
         },
         { new: true }
-      ).select('-collectionTokenHash -collectionTokenRaw');
+      ).select('-collectionTokenHash -collectionTokenRaw -collectionPin -collectionPinHash');
 
       if (!updated) {
         return res.status(409).json({ message: 'Laundry request status was already updated.' });
@@ -749,6 +778,8 @@ exports.updateLaundryRequestStatus = async (req, res) => {
       const cleanReq = updatedReq.toObject();
       delete cleanReq.collectionTokenHash;
       delete cleanReq.collectionTokenRaw;
+      delete cleanReq.collectionPin;
+      delete cleanReq.collectionPinHash;
       return res.json({
         message: `Wash completed. Remaining balance: ${updatedSub.remainingWashes} washes.`,
         request: cleanReq
@@ -756,24 +787,28 @@ exports.updateLaundryRequestStatus = async (req, res) => {
     }
 
     if (nextStatus === 'READY FOR COLLECTION') {
+      const { pin, pinHash } = await generateUniqueCollectionPin();
+
       const updated = await LaundryRequest.findOneAndUpdate(
         { _id: requestDoc._id, status: 'WASH COMPLETED' },
         {
           $set: {
             status: 'READY FOR COLLECTION',
-            collectionReadyAt: now
+            collectionReadyAt: now,
+            collectionPin: pin,
+            collectionPinHash: pinHash
           },
           $push: {
             statusHistory: {
               status: 'READY FOR COLLECTION',
               timestamp: now,
               updatedBy: req.user.id,
-              note: 'Laundry ready for collection'
+              note: 'Laundry ready for collection (4-digit verification code generated)'
             }
           }
         },
         { new: true }
-      ).select('-collectionTokenHash -collectionTokenRaw');
+      ).select('-collectionTokenHash -collectionTokenRaw -collectionPin -collectionPinHash');
 
       if (!updated) {
         return res.status(409).json({ message: 'Laundry request status was already updated.' });
@@ -784,7 +819,7 @@ exports.updateLaundryRequestStatus = async (req, res) => {
         recipientRole: 'student',
         link: '/laundry',
         title: 'Laundry Ready for Collection',
-        message: `Your laundry (${updated.requestId}) is ready for collection at the laundry counter.`,
+        message: `Your laundry (${updated.requestId}) is ready for collection. Open Laundry Services to view your unique 4-digit collection code.`,
         type: 'success'
       });
 
@@ -793,51 +828,100 @@ exports.updateLaundryRequestStatus = async (req, res) => {
         req.io.emit('notificationCreated', { studentId: updated.studentId });
       }
 
-      return res.json({ message: 'Laundry marked as READY FOR COLLECTION.', request: updated });
+      return res.json({ message: 'Laundry marked as READY FOR COLLECTION. 4-digit collection code sent to student.', request: updated });
     }
 
     if (nextStatus === 'COLLECTED') {
-      const updated = await LaundryRequest.findOneAndUpdate(
-        { _id: requestDoc._id, status: 'READY FOR COLLECTION' },
-        {
-          $set: {
-            status: 'COLLECTED',
-            collectedAt: now,
-            collectedByAdminId: req.user.id,
-            collectedByAdminUserId: req.user.userId || 'admin'
-          },
-          $push: {
-            statusHistory: {
-              status: 'COLLECTED',
-              timestamp: now,
-              updatedBy: req.user.id,
-              note: `Collected by student & confirmed by ${req.user.userId || 'admin'}`
-            }
-          }
-        },
-        { new: true }
-      ).select('-collectionTokenHash -collectionTokenRaw');
-
-      if (!updated) {
-        return res.status(409).json({ message: 'Laundry request status was already updated.' });
-      }
-
-      await Notification.create({
-        studentId: updated.studentId,
-        recipientRole: 'student',
-        link: '/laundry',
-        title: 'Laundry Collected',
-        message: `Your laundry request ${updated.requestId} has been marked as COLLECTED.`,
-        type: 'success'
+      return res.status(400).json({
+        message: 'Please verify the student’s 4-digit collection code to mark laundry as COLLECTED.'
       });
-
-      if (req.io) {
-        req.io.emit('laundryUpdated', { studentId: updated.studentId, requestId: updated.requestId });
-        req.io.emit('notificationCreated', { studentId: updated.studentId });
-      }
-
-      return res.json({ message: `Laundry ${updated.requestId} marked as COLLECTED.`, request: updated });
     }
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+exports.verifyCollectionCode = async (req, res) => {
+  try {
+    const rawCode = String(req.body?.code ?? req.body?.collectionCode ?? '').trim();
+    if (!/^\d{4}$/.test(rawCode)) {
+      return res.status(400).json({ message: 'Please enter a valid 4-digit collection code.' });
+    }
+
+    const requestDoc = await LaundryRequest.findById(req.params.id);
+    if (!requestDoc) {
+      return res.status(404).json({ message: 'Laundry request not found.' });
+    }
+    if (requestDoc.status === 'COLLECTED') {
+      return res.status(409).json({ message: 'This laundry request has already been collected.' });
+    }
+    if (requestDoc.status !== 'READY FOR COLLECTION') {
+      return res.status(400).json({ message: `Cannot verify collection while status is ${requestDoc.status}.` });
+    }
+    if (!requestDoc.collectionPinHash) {
+      return res.status(400).json({ message: 'No active collection code found for this request.' });
+    }
+
+    const isMatch = verifyCollectionPinHash(rawCode, requestDoc.collectionPinHash);
+    if (!isMatch) {
+      return res.status(401).json({ message: 'INVALID CODE' });
+    }
+
+    const now = new Date();
+    const adminUserId = req.user.userId || 'admin';
+    req.previousState = { status: requestDoc.status };
+
+    const updated = await LaundryRequest.findOneAndUpdate(
+      {
+        _id: requestDoc._id,
+        status: 'READY FOR COLLECTION',
+        collectionPinHash: requestDoc.collectionPinHash
+      },
+      {
+        $set: {
+          status: 'COLLECTED',
+          collectedAt: now,
+          collectedByAdminId: req.user.id,
+          collectedByAdminUserId: adminUserId,
+          collectionPin: null,
+          collectionPinHash: null,
+          collectionTokenHash: null,
+          collectionTokenRaw: null
+        },
+        $push: {
+          statusHistory: {
+            status: 'COLLECTED',
+            timestamp: now,
+            updatedBy: req.user.id,
+            note: `Collected after 4-digit code verification by ${adminUserId}`
+          }
+        }
+      },
+      { new: true }
+    ).select('-collectionTokenHash -collectionTokenRaw -collectionPin -collectionPinHash');
+
+    if (!updated) {
+      return res.status(409).json({ message: 'Collection code was already used or request already updated.' });
+    }
+
+    await Notification.create({
+      studentId: updated.studentId,
+      recipientRole: 'student',
+      link: '/laundry',
+      title: 'Laundry Collected',
+      message: `Your laundry request ${updated.requestId} has been verified and marked as COLLECTED.`,
+      type: 'success'
+    });
+
+    if (req.io) {
+      req.io.emit('laundryUpdated', { studentId: updated.studentId, requestId: updated.requestId });
+      req.io.emit('notificationCreated', { studentId: updated.studentId });
+    }
+
+    return res.json({
+      message: 'VERIFIED / SUCCESS',
+      request: updated
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -935,7 +1019,7 @@ exports.verifyLaundryRequest = async (req, res) => {
         }
       },
       { new: true }
-    ).select('-collectionTokenHash -collectionTokenRaw');
+    ).select('-collectionTokenHash -collectionTokenRaw -collectionPin -collectionPinHash');
 
     const notifType = status === 'VERIFIED' || status === 'RESOLVED' ? 'success' : 'warning';
     const notifMsg =

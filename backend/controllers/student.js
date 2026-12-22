@@ -271,6 +271,10 @@ exports.payForRoom = async (req, res) => {
     if (req.io) {
       req.io.emit('roomBooked', { roomId, bedNumber: targetBedNumber });
       req.io.emit('roomsChanged');
+      req.io.emit('financeUpdated', { studentId: req.user.id, bookingId: booking._id });
+      if (wantLaundry && laundrySub) {
+        req.io.emit('laundryUpdated', { studentId: req.user.id, subscriptionId: laundrySub._id });
+      }
       req.io.emit('notificationCreated', { studentId: req.user.id });
     }
 
@@ -717,6 +721,9 @@ exports.updateMyProfile = async (req, res) => {
     if (emergencyContact !== undefined) user.emergencyContact = String(emergencyContact).trim();
 
     await user.save();
+    if (req.io) {
+      req.io.emit('studentsChanged', { studentId: user._id });
+    }
     res.json({ message: 'Profile updated successfully.' });
   } catch (error) {
     res.status(500).json({ message: error.message });

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import api from '../../services/api';
-import { useSocket } from '../../context/SocketContext';
+import { useRealtimeSync } from '../../hooks/useRealtimeSync';
 import { Plus, Trash2, Pencil, Check, X, AlertCircle, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react';
 import { formatINR, getRoomPrice } from '../../utils/pricing';
 
@@ -16,7 +16,6 @@ export default function RoomsManager() {
   const [errorMessage, setErrorMessage] = useState('');
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [actionLoading, setActionLoading] = useState(false);
-  const socket = useSocket();
 
   // Room Form (supports single or bulk creation)
   const [form, setForm] = useState({
@@ -30,29 +29,18 @@ export default function RoomsManager() {
   });
 
   useEffect(() => {
-    fetchRooms();
+    fetchRooms(true);
   }, []);
 
-  useEffect(() => {
-    if (!socket) return;
-    const refresh = () => fetchRooms();
-    socket.on('roomsChanged', refresh);
-    socket.on('roomBooked', refresh);
-    socket.on('bookingRevoked', refresh);
-    return () => {
-      socket.off('roomsChanged', refresh);
-      socket.off('roomBooked', refresh);
-      socket.off('bookingRevoked', refresh);
-    };
-  }, [socket]);
+  useRealtimeSync(['roomsChanged', 'roomBooked', 'bookingRevoked', 'roomUpdated', 'roomDeleted'], () => fetchRooms(false), { intervalMs: 4000 });
 
-  const fetchRooms = async () => {
-    setLoading(true);
+  const fetchRooms = async (showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       const { data } = await api.get('/admin/rooms');
       setRooms(data);
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   };
 

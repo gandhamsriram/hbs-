@@ -389,6 +389,7 @@ exports.updateRefundStatus = async (req, res) => {
     if (req.io) {
       req.io.emit('financeUpdated', { logId: log._id, bookingId: log.bookingId, refundStatus });
       req.io.emit('bookingRevoked', { bookingId: log.bookingId, studentId: log.studentId });
+      req.io.emit('laundryUpdated', { studentId: log.studentId });
       req.io.emit('notificationCreated', { studentId: log.studentId });
     }
 
@@ -411,6 +412,10 @@ exports.deleteFinanceLog = async (req, res) => {
     log.deletedAt = new Date();
     log.deletedBy = req.user.id;
     await log.save();
+
+    if (req.io) {
+      req.io.emit('financeUpdated', { logId: log._id, deleted: true });
+    }
 
     res.json({ message: 'Transaction record deleted from active view.', id: log._id });
   } catch (error) {
@@ -440,6 +445,10 @@ exports.updateSlot = async (req, res) => {
     slot.closeTime = closeTime;
     await slot.save();
     
+    if (req.io) {
+      req.io.emit('slotUpdated', slot);
+    }
+
     res.json({ message: 'Slot updated', slot });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -514,6 +523,7 @@ exports.deleteBooking = async (req, res) => {
       if (room) req.io.emit('roomUpdated', room);
       req.io.emit('roomsChanged');
       req.io.emit('financeUpdated', { bookingId: booking._id });
+      if (booking.laundrySubscriptionId) req.io.emit('laundryUpdated', { studentId: booking.studentId });
     }
 
     res.json({ message: 'Booking deleted from active list.', id: booking._id });
@@ -599,6 +609,7 @@ exports.revokeBooking = async (req, res) => {
       if (room) req.io.emit('roomUpdated', room);
       req.io.emit('roomsChanged');
       req.io.emit('financeUpdated', { bookingId: booking._id });
+      if (booking.laundrySubscriptionId) req.io.emit('laundryUpdated', { studentId: booking.studentId });
       req.io.emit('notificationCreated', { studentId: booking.studentId });
     }
 

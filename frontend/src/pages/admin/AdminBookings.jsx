@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
-import { useSocket } from '../../context/SocketContext';
+import { useRealtimeSync } from '../../hooks/useRealtimeSync';
 import { ShieldBan, BedDouble, User, Loader2, CheckCircle2, AlertCircle, Trash2 } from 'lucide-react';
 
 export default function AdminBookings() {
@@ -11,24 +11,12 @@ export default function AdminBookings() {
   const [processing, setProcessing] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
-  const socket = useSocket();
 
   useEffect(() => {
     fetchBookings();
   }, []);
 
-  useEffect(() => {
-    if (!socket) return;
-    const refresh = () => fetchBookings();
-    socket.on('roomsChanged', refresh);
-    socket.on('roomBooked', refresh);
-    socket.on('bookingRevoked', refresh);
-    return () => {
-      socket.off('roomsChanged', refresh);
-      socket.off('roomBooked', refresh);
-      socket.off('bookingRevoked', refresh);
-    };
-  }, [socket]);
+  useRealtimeSync(['roomsChanged', 'roomBooked', 'bookingRevoked', 'financeUpdated', 'studentsChanged'], () => fetchBookings(), { intervalMs: 4000 });
 
   const fetchBookings = async () => {
     try {

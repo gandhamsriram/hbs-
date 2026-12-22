@@ -29,8 +29,18 @@ exports.createComplaint = async (req, res) => {
       imageAttachment: imageAttachment || null
     });
 
+    await Notification.create({
+      studentId: null,
+      recipientRole: 'admin',
+      link: '/admin/complaints',
+      title: 'New Support Complaint',
+      message: `${category}: ${complaint.subject}`,
+      type: 'info'
+    });
+
     if (req.io) {
       req.io.emit('complaintsChanged');
+      req.io.emit('adminNotificationCreated', { type: 'complaint', complaintId: complaint._id });
     }
 
     res.status(201).json({ message: 'Complaint submitted successfully.', complaint });

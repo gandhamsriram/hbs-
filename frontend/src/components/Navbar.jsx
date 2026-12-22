@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { useSocket } from '../context/SocketContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import api from '../services/api';
 import { LogOut, User, Mail, Phone, GraduationCap, Building2, DoorOpen, Loader2, X, Bell, Menu, Pencil, Check, ShieldCheck } from 'lucide-react';
 
@@ -24,47 +24,31 @@ export default function Navbar() {
   const [notifications, setNotifications] = useState([]);
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef(null);
-  const socket = useSocket();
 
   const isAdmin = user?.role === 'admin';
 
-  useEffect(() => {
+  const loadNotifications = React.useCallback(async () => {
     if (!user) return;
     const endpoint = isAdmin ? '/admin/notifications' : '/student/notifications';
-    const loadNotifications = async () => {
-      try {
-        const { data } = await api.get(endpoint);
-        setNotifications(data);
-      } catch (err) {
-        console.error('Failed to fetch notifications', err);
-      }
-    };
-    loadNotifications();
-
-    if (!socket) return;
-    if (isAdmin) {
-      socket.on('adminNotificationCreated', loadNotifications);
-      socket.on('laundryUpdated', loadNotifications);
-      socket.on('supportUpdated', loadNotifications);
-      return () => {
-        socket.off('adminNotificationCreated', loadNotifications);
-        socket.off('laundryUpdated', loadNotifications);
-        socket.off('supportUpdated', loadNotifications);
-      };
+    try {
+      const { data } = await api.get(endpoint);
+      setNotifications(data);
+    } catch (err) {
+      console.error('Failed to fetch notifications', err);
     }
-    socket.on('notificationCreated', loadNotifications);
-    socket.on('bookingRevoked', loadNotifications);
-    socket.on('financeUpdated', loadNotifications);
-    socket.on('laundryUpdated', loadNotifications);
-    socket.on('supportUpdated', loadNotifications);
-    return () => {
-      socket.off('notificationCreated', loadNotifications);
-      socket.off('bookingRevoked', loadNotifications);
-      socket.off('financeUpdated', loadNotifications);
-      socket.off('laundryUpdated', loadNotifications);
-      socket.off('supportUpdated', loadNotifications);
-    };
-  }, [user, isAdmin, socket]);
+  }, [user, isAdmin]);
+
+  useEffect(() => {
+    loadNotifications();
+  }, [loadNotifications]);
+
+  useRealtimeSync(
+    isAdmin
+      ? ['adminNotificationCreated', 'laundryUpdated', 'complaintsChanged', 'roomsChanged', 'financeUpdated', 'studentsChanged']
+      : ['notificationCreated', 'bookingRevoked', 'financeUpdated', 'laundryUpdated', 'complaintsChanged', 'announcementsChanged'],
+    loadNotifications,
+    { intervalMs: 4000, enabled: Boolean(user) }
+  );
 
   useEffect(() => {
     if (isProfileOpen) {

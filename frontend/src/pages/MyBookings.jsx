@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { BedDouble, CalendarClock, CreditCard, IndianRupee, Sparkles, UtensilsCrossed, FileDown, Loader2, Hash, AlertTriangle, Bell, RotateCcw, Mail } from 'lucide-react';
-import { useSocket } from '../context/SocketContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { formatINR, getRoomPrice } from '../utils/pricing';
 import { downloadReceiptPdf, downloadRefundReceiptPdf } from '../utils/receipt';
 
@@ -14,35 +14,19 @@ export default function MyBookings() {
   const [downloadingRefundId, setDownloadingRefundId] = useState(null);
   const { user } = useAuth();
 
-  const socket = useSocket();
-
   useEffect(() => {
     fetchBookings();
     fetchNotifications();
   }, []);
 
-  useEffect(() => {
-    if (!socket) return;
-    
-    const handleRefresh = () => {
+  useRealtimeSync(
+    ['bookingRevoked', 'roomsChanged', 'financeUpdated', 'notificationCreated', 'laundryUpdated', 'roomBooked'],
+    () => {
       fetchBookings();
       fetchNotifications();
-    };
-
-    socket.on('bookingRevoked', handleRefresh);
-    socket.on('roomsChanged', handleRefresh);
-    socket.on('financeUpdated', handleRefresh);
-    socket.on('notificationCreated', handleRefresh);
-    socket.on('laundryUpdated', handleRefresh);
-
-    return () => {
-      socket.off('bookingRevoked', handleRefresh);
-      socket.off('roomsChanged', handleRefresh);
-      socket.off('financeUpdated', handleRefresh);
-      socket.off('notificationCreated', handleRefresh);
-      socket.off('laundryUpdated', handleRefresh);
-    };
-  }, [socket]);
+    },
+    { intervalMs: 4000 }
+  );
 
   const fetchBookings = async () => {
     try {

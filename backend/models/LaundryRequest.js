@@ -60,6 +60,7 @@ const laundryRequestSchema = new mongoose.Schema({
   collectionTokenHash: { type: String, default: null },
   collectionTokenRaw: { type: String, default: null },
   collectionPin: { type: String, default: null },
+  collectionPinHash: { type: String, default: null },
   collectedAt: { type: Date, default: null },
   collectedByAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   collectedByAdminUserId: { type: String, default: null }

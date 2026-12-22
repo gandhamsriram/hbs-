@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { useSocket } from '../context/SocketContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { Clock, CheckCircle, AlertTriangle, Megaphone, Mail } from 'lucide-react';
 
 const SUPPORT_TOPICS = [
@@ -23,7 +23,6 @@ export default function Home() {
   const [studentEmail, setStudentEmail] = useState('');
   const { user } = useAuth();
   const navigate = useNavigate();
-  const socket = useSocket();
 
   useEffect(() => {
     setStudentEmail(user?.email || '');
@@ -34,35 +33,24 @@ export default function Home() {
       .catch(() => {});
   }, [user]);
 
-  useEffect(() => {
-    const fetchSlot = async () => {
-      try {
-        const { data } = await api.get('/admin/slot');
-        setSlotInfo(data);
-      } catch (err) {
-        console.error('Failed to fetch slot', err);
-      }
-    };
-    const fetchAnnouncements = async () => {
-      try {
-        const { data } = await api.get('/student/announcements');
-        setAnnouncements(data.slice(0, 5));
-      } catch (err) {
-        console.error('Failed to fetch announcements', err);
-      }
-    };
-    
-    fetchSlot();
-    fetchAnnouncements();
-    const interval = setInterval(fetchSlot, 10000); // Poll every 10s
-    if (socket) {
-      socket.on('announcementsChanged', fetchAnnouncements);
+  const fetchHomeData = React.useCallback(async () => {
+    try {
+      const [{ data: slotData }, { data: annData }] = await Promise.all([
+        api.get('/admin/slot'),
+        api.get('/student/announcements')
+      ]);
+      setSlotInfo(slotData);
+      setAnnouncements((annData || []).slice(0, 5));
+    } catch (err) {
+      console.error('Failed to fetch home data', err);
     }
-    return () => {
-      clearInterval(interval);
-      if (socket) socket.off('announcementsChanged', fetchAnnouncements);
-    };
-  }, [socket]);
+  }, []);
+
+  useEffect(() => {
+    fetchHomeData();
+  }, [fetchHomeData]);
+
+  useRealtimeSync(['slotUpdated', 'announcementsChanged', 'notificationCreated'], fetchHomeData, { intervalMs: 4000 });
 
   useEffect(() => {
     if (!slotInfo.isOpen && slotInfo.openTime) {

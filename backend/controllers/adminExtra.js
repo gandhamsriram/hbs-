@@ -86,6 +86,9 @@ exports.toggleStudentStatus = async (req, res) => {
     req.previousState = { isActive: student.isActive };
     student.isActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : student.isActive === false;
     await student.save();
+    if (req.io) {
+      req.io.emit('studentsChanged', { studentId: student._id });
+    }
 
     res.json({
       message: `Student ${student.userId} ${student.isActive ? 'activated' : 'deactivated'}.`,
@@ -105,7 +108,7 @@ exports.getAnalytics = async (req, res) => {
       FinanceLog.find({ isDeleted: { $ne: true } }).lean(),
       LaundrySubscription.find().lean(),
       LaundryRequest.find()
-        .select('-collectionTokenHash -collectionTokenRaw -collectionPin')
+        .select('-collectionTokenHash -collectionTokenRaw -collectionPin -collectionPinHash')
         .sort({ createdAt: -1 })
         .lean()
     ]);

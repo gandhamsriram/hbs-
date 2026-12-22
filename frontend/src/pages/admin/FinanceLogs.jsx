@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
-import { useSocket } from '../../context/SocketContext';
+import { useRealtimeSync } from '../../hooks/useRealtimeSync';
 import { History, Trash2, AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import { formatINR } from '../../utils/pricing';
 
@@ -23,24 +23,11 @@ export default function FinanceLogs() {
   const [refundTxIdInput, setRefundTxIdInput] = useState('');
   const [updatingRefund, setUpdatingRefund] = useState(false);
 
-  const socket = useSocket();
-
   useEffect(() => {
     fetchLogs();
   }, []);
 
-  useEffect(() => {
-    if (!socket) return;
-    const refresh = () => fetchLogs();
-    socket.on('financeUpdated', refresh);
-    socket.on('roomBooked', refresh);
-    socket.on('bookingRevoked', refresh);
-    return () => {
-      socket.off('financeUpdated', refresh);
-      socket.off('roomBooked', refresh);
-      socket.off('bookingRevoked', refresh);
-    };
-  }, [socket]);
+  useRealtimeSync(['financeUpdated', 'roomBooked', 'bookingRevoked', 'roomsChanged'], () => fetchLogs(), { intervalMs: 4000 });
 
   const fetchLogs = async () => {
     try {

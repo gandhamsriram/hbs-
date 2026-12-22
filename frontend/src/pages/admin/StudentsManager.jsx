@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
+import { useRealtimeSync } from '../../hooks/useRealtimeSync';
 import { Users, Search, Eye, Power, X } from 'lucide-react';
 import { formatINR } from '../../utils/pricing';
 
@@ -9,21 +10,23 @@ export default function StudentsManager() {
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState(null);
 
-  const fetchStudents = async (q = search) => {
-    setLoading(true);
+  const fetchStudents = async (q = search, showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       const { data } = await api.get('/admin/students', { params: { search: q } });
       setStudents(data);
     } catch (err) {
       console.error('Failed to load students', err);
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchStudents('');
+    fetchStudents('', true);
   }, []);
+
+  useRealtimeSync(['studentsChanged', 'roomBooked', 'bookingRevoked', 'laundryUpdated'], () => fetchStudents(search, false), { intervalMs: 4000 });
 
   const handleToggleStatus = async (st) => {
     if (!window.confirm(`${st.isActive ? 'Deactivate' : 'Activate'} student ${st.userId}?`)) return;
