@@ -260,13 +260,21 @@ export default function LaundryManager() {
   const openCollectModal = (reqObj) => {
     setCollectTarget(reqObj);
     setCollectionCodeInput('');
-    setCollectModalErr('');
+    setCollectModalErr(
+      reqObj.collectionCodeLocked || (reqObj.collectionFailedAttempts || 0) >= 3
+        ? 'Too many incorrect attempts. Collection code is blocked.'
+        : ''
+    );
     setCollectModalSuccess('');
   };
 
   const handleVerifyCollectionCode = async (e) => {
     e.preventDefault();
     if (!collectTarget || collectBusy) return;
+    if (collectTarget.collectionCodeLocked || (collectTarget.collectionFailedAttempts || 0) >= 3) {
+      setCollectModalErr('Too many incorrect attempts. Collection code is blocked.');
+      return;
+    }
     const trimmed = collectionCodeInput.trim();
     if (!/^\d{4}$/.test(trimmed)) {
       setCollectModalErr('Please enter a valid 4-digit collection code.');
@@ -291,7 +299,16 @@ export default function LaundryManager() {
         setCollectModalSuccess('');
       }, 900);
     } catch (e2) {
-      setCollectModalErr(e2.response?.data?.message || 'INVALID CODE');
+      const errData = e2.response?.data;
+      const errText = errData?.message || 'INVALID CODE';
+      setCollectModalErr(errText);
+      if (errData?.request) {
+        setCollectTarget(errData.request);
+      } else if (errData?.locked) {
+        setCollectTarget((prev) => (prev ? { ...prev, collectionCodeLocked: true, collectionFailedAttempts: 3 } : prev));
+      }
+      setCollectionCodeInput('');
+      await fetchData();
     } finally {
       setCollectBusy(false);
     }
@@ -534,9 +551,15 @@ export default function LaundryManager() {
                                 type="button"
                                 disabled={actionId === r._id}
                                 onClick={() => openCollectModal(r)}
-                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
+                                className={`px-3 py-1.5 rounded-lg text-white text-xs font-bold disabled:opacity-60 ${
+                                  r.collectionCodeLocked || (r.collectionFailedAttempts || 0) >= 3
+                                    ? 'bg-red-600 hover:bg-red-700'
+                                    : 'bg-emerald-600 hover:bg-emerald-700'
+                                }`}
                               >
-                                Verify Code &amp; Collect
+                                {r.collectionCodeLocked || (r.collectionFailedAttempts || 0) >= 3
+                                  ? 'Code Blocked'
+                                  : 'Verify Code & Collect'}
                               </button>
                             )}
                             {r.status === 'COLLECTED' && (
@@ -1079,22 +1102,28 @@ export default function LaundryManager() {
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Student 4-Digit Collection Code
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Student 4-Digit Collection Code
+                </label>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Failed attempts: {collectTarget.collectionFailedAttempts || 0} / 3
+                </span>
+              </div>
               <input
                 type="text"
                 inputMode="numeric"
                 maxLength={4}
                 autoFocus
+                disabled={collectBusy || Boolean(collectTarget.collectionCodeLocked) || (collectTarget.collectionFailedAttempts || 0) >= 3 || Boolean(collectModalSuccess)}
                 value={collectionCodeInput}
                 onChange={(e) => {
                   const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4);
                   setCollectionCodeInput(digitsOnly);
-                  setCollectModalErr('');
+                  if (!collectTarget.collectionCodeLocked) setCollectModalErr('');
                 }}
-                placeholder="Enter 4-digit code"
-                className="w-full px-4 py-3 text-center text-2xl font-mono font-bold tracking-[0.4em] border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                placeholder={collectTarget.collectionCodeLocked ? 'BLOCKED' : 'Enter 4-digit code'}
+                className="w-full px-4 py-3 text-center text-2xl font-mono font-bold tracking-[0.4em] border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100 disabled:text-red-600"
               />
             </div>
 
@@ -1105,12 +1134,18 @@ export default function LaundryManager() {
                 disabled={collectBusy}
                 className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50"
               >
-                Cancel
+                Close
               </button>
               <button
                 type="submit"
-                disabled={collectBusy || collectionCodeInput.length !== 4 || Boolean(collectModalSuccess)}
-                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 disabled:opacity-60"
+                disabled={
+                  collectBusy ||
+                  collectionCodeInput.length !== 4 ||
+                  Boolean(collectModalSuccess) ||
+                  Boolean(collectTarget.collectionCodeLocked) ||
+                  (collectTarget.collectionFailedAttempts || 0) >= 3
+                }
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {collectBusy && <Loader2 size={15} className="animate-spin" />}
                 {collectBusy ? 'Verifying...' : 'Verify & Mark Collected'}

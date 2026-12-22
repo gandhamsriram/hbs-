@@ -25,6 +25,19 @@ const verificationHistorySchema = new mongoose.Schema({
   timestamp: { type: Date, default: Date.now }
 }, { _id: false });
 
+const collectionVerificationHistorySchema = new mongoose.Schema({
+  result: {
+    type: String,
+    enum: ['VERIFIED', 'FAILED', 'LOCKED'],
+    required: true
+  },
+  attemptNumber: { type: Number, required: true, min: 1 },
+  enteredByAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  enteredByAdminUserId: { type: String, default: '' },
+  note: { type: String, default: '' },
+  timestamp: { type: Date, default: Date.now }
+}, { _id: false });
+
 const laundryRequestSchema = new mongoose.Schema({
   requestId: { type: String, required: true, unique: true },
   studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
@@ -61,6 +74,10 @@ const laundryRequestSchema = new mongoose.Schema({
   collectionTokenRaw: { type: String, default: null },
   collectionPin: { type: String, default: null },
   collectionPinHash: { type: String, default: null },
+  collectionFailedAttempts: { type: Number, default: 0, min: 0 },
+  collectionCodeLocked: { type: Boolean, default: false },
+  collectionCodeLockedAt: { type: Date, default: null },
+  collectionVerificationHistory: [collectionVerificationHistorySchema],
   collectedAt: { type: Date, default: null },
   collectedByAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   collectedByAdminUserId: { type: String, default: null }

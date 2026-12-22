@@ -347,12 +347,14 @@ const verifyCollectionPinHash = (inputPin, storedHash) => {
   return crypto.timingSafeEqual(a, b);
 };
 
+const MAX_COLLECTION_ATTEMPTS = 3;
+
 const sanitizeStudentRequest = (r) => {
   const obj = typeof r.toObject === 'function' ? r.toObject() : { ...r };
   delete obj.collectionTokenHash;
   delete obj.collectionTokenRaw;
   delete obj.collectionPinHash;
-  if (obj.status !== 'READY FOR COLLECTION') {
+  if (obj.status !== 'READY FOR COLLECTION' || obj.collectionCodeLocked) {
     delete obj.collectionPin;
   }
   return obj;
@@ -796,7 +798,10 @@ exports.updateLaundryRequestStatus = async (req, res) => {
             status: 'READY FOR COLLECTION',
             collectionReadyAt: now,
             collectionPin: pin,
-            collectionPinHash: pinHash
+            collectionPinHash: pinHash,
+            collectionFailedAttempts: 0,
+            collectionCodeLocked: false,
+            collectionCodeLockedAt: null
           },
           $push: {
             statusHistory: {
@@ -843,11 +848,6 @@ exports.updateLaundryRequestStatus = async (req, res) => {
 
 exports.verifyCollectionCode = async (req, res) => {
   try {
-    const rawCode = String(req.body?.code ?? req.body?.collectionCode ?? '').trim();
-    if (!/^\d{4}$/.test(rawCode)) {
-      return res.status(400).json({ message: 'Please enter a valid 4-digit collection code.' });
-    }
-
     const requestDoc = await LaundryRequest.findById(req.params.id);
     if (!requestDoc) {
       return res.status(404).json({ message: 'Laundry request not found.' });
@@ -858,23 +858,137 @@ exports.verifyCollectionCode = async (req, res) => {
     if (requestDoc.status !== 'READY FOR COLLECTION') {
       return res.status(400).json({ message: `Cannot verify collection while status is ${requestDoc.status}.` });
     }
+
+    // Enforce lockout BEFORE validating or accepting another attempt
+    if (requestDoc.collectionCodeLocked || (requestDoc.collectionFailedAttempts || 0) >= MAX_COLLECTION_ATTEMPTS) {
+      return res.status(423).json({
+        message: 'Too many incorrect attempts. Collection code is blocked.',
+        locked: true,
+        failedAttempts: requestDoc.collectionFailedAttempts || MAX_COLLECTION_ATTEMPTS,
+        attemptsRemaining: 0
+      });
+    }
+
+    const rawCode = String(req.body?.code ?? req.body?.collectionCode ?? '').trim();
+    if (!/^\d{4}$/.test(rawCode)) {
+      return res.status(400).json({ message: 'Please enter a valid 4-digit collection code.' });
+    }
+
     if (!requestDoc.collectionPinHash) {
       return res.status(400).json({ message: 'No active collection code found for this request.' });
     }
 
-    const isMatch = verifyCollectionPinHash(rawCode, requestDoc.collectionPinHash);
-    if (!isMatch) {
-      return res.status(401).json({ message: 'INVALID CODE' });
-    }
-
     const now = new Date();
     const adminUserId = req.user.userId || 'admin';
+    const isMatch = verifyCollectionPinHash(rawCode, requestDoc.collectionPinHash);
+
+    if (!isMatch) {
+      const nextAttempts = (requestDoc.collectionFailedAttempts || 0) + 1;
+      const shouldLock = nextAttempts >= MAX_COLLECTION_ATTEMPTS;
+
+      const updateOps = {
+        $inc: { collectionFailedAttempts: 1 },
+        $push: {
+          collectionVerificationHistory: {
+            result: shouldLock ? 'LOCKED' : 'FAILED',
+            attemptNumber: nextAttempts,
+            enteredByAdminId: req.user.id,
+            enteredByAdminUserId: adminUserId,
+            note: shouldLock
+              ? '3rd incorrect attempt — collection code permanently blocked'
+              : `Incorrect 4-digit code (attempt ${nextAttempts} of ${MAX_COLLECTION_ATTEMPTS})`,
+            timestamp: now
+          }
+        }
+      };
+
+      if (shouldLock) {
+        updateOps.$set = {
+          collectionCodeLocked: true,
+          collectionCodeLockedAt: now
+        };
+      }
+
+      const failedDoc = await LaundryRequest.findOneAndUpdate(
+        {
+          _id: requestDoc._id,
+          status: 'READY FOR COLLECTION',
+          collectionCodeLocked: { $ne: true },
+          collectionFailedAttempts: { $lt: MAX_COLLECTION_ATTEMPTS }
+        },
+        updateOps,
+        { new: true }
+      ).select('-collectionTokenHash -collectionTokenRaw -collectionPin -collectionPinHash');
+
+      if (!failedDoc) {
+        return res.status(423).json({
+          message: 'Too many incorrect attempts. Collection code is blocked.',
+          locked: true,
+          attemptsRemaining: 0
+        });
+      }
+
+      const attemptsUsed = failedDoc.collectionFailedAttempts || nextAttempts;
+      const isNowLocked = Boolean(failedDoc.collectionCodeLocked || attemptsUsed >= MAX_COLLECTION_ATTEMPTS);
+      const attemptsRemaining = Math.max(0, MAX_COLLECTION_ATTEMPTS - attemptsUsed);
+
+      if (isNowLocked) {
+        await Promise.all([
+          Notification.create({
+            studentId: failedDoc.studentId,
+            recipientRole: 'student',
+            link: '/laundry',
+            title: 'Collection Code Blocked',
+            message: `Too many incorrect attempts for laundry request ${failedDoc.requestId}. The collection code is blocked. Please contact the hostel administrator.`,
+            type: 'warning'
+          }),
+          Notification.create({
+            studentId: null,
+            recipientRole: 'admin',
+            link: '/admin/laundry',
+            title: 'Laundry Collection Code Blocked',
+            message: `${failedDoc.rollNumber} (${failedDoc.requestId}) collection code was blocked after 3 incorrect attempts by ${adminUserId}.`,
+            type: 'warning'
+          })
+        ]);
+      }
+
+      if (req.io) {
+        req.io.emit('laundryUpdated', { studentId: failedDoc.studentId, requestId: failedDoc.requestId, locked: isNowLocked });
+        if (isNowLocked) {
+          req.io.emit('notificationCreated', { studentId: failedDoc.studentId });
+          req.io.emit('adminNotificationCreated', { type: 'laundry', requestId: failedDoc.requestId });
+        }
+      }
+
+      if (isNowLocked) {
+        return res.status(423).json({
+          message: 'Too many incorrect attempts. Collection code is blocked.',
+          locked: true,
+          failedAttempts: attemptsUsed,
+          attemptsRemaining: 0,
+          request: failedDoc
+        });
+      }
+
+      return res.status(401).json({
+        message: `INVALID CODE. ${attemptsRemaining} attempt${attemptsRemaining === 1 ? '' : 's'} remaining.`,
+        locked: false,
+        failedAttempts: attemptsUsed,
+        attemptsRemaining,
+        request: failedDoc
+      });
+    }
+
     req.previousState = { status: requestDoc.status };
+    const attemptNumber = (requestDoc.collectionFailedAttempts || 0) + 1;
 
     const updated = await LaundryRequest.findOneAndUpdate(
       {
         _id: requestDoc._id,
         status: 'READY FOR COLLECTION',
+        collectionCodeLocked: { $ne: true },
+        collectionFailedAttempts: { $lt: MAX_COLLECTION_ATTEMPTS },
         collectionPinHash: requestDoc.collectionPinHash
       },
       {
@@ -894,6 +1008,14 @@ exports.verifyCollectionCode = async (req, res) => {
             timestamp: now,
             updatedBy: req.user.id,
             note: `Collected after 4-digit code verification by ${adminUserId}`
+          },
+          collectionVerificationHistory: {
+            result: 'VERIFIED',
+            attemptNumber,
+            enteredByAdminId: req.user.id,
+            enteredByAdminUserId: adminUserId,
+            note: 'Correct 4-digit collection code verified',
+            timestamp: now
           }
         }
       },
@@ -901,7 +1023,10 @@ exports.verifyCollectionCode = async (req, res) => {
     ).select('-collectionTokenHash -collectionTokenRaw -collectionPin -collectionPinHash');
 
     if (!updated) {
-      return res.status(409).json({ message: 'Collection code was already used or request already updated.' });
+      return res.status(423).json({
+        message: 'Too many incorrect attempts. Collection code is blocked.',
+        locked: true
+      });
     }
 
     await Notification.create({
