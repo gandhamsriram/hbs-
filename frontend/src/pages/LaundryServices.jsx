@@ -23,10 +23,24 @@ const STATUS_BADGE = {
   COLLECTED: 'bg-emerald-100 text-emerald-700 border-emerald-200'
 };
 
+const VERIFICATION_BADGE = {
+  PENDING: 'bg-slate-100 text-slate-600 border-slate-200',
+  VERIFIED: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+  RESOLVED: 'bg-teal-100 text-teal-700 border-teal-200',
+  'COUNT MISMATCH': 'bg-amber-100 text-amber-800 border-amber-300',
+  'WEIGHT EXCEEDED': 'bg-red-100 text-red-700 border-red-300',
+  'COUNT & WEIGHT MISMATCH': 'bg-red-100 text-red-700 border-red-300'
+};
+
+const MAX_WEIGHT_KG = 6.0;
+
 export default function LaundryServices() {
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [clothesCount, setClothesCount] = useState('');
+  const [weightKg, setWeightKg] = useState('');
+  const [formErr, setFormErr] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -53,19 +67,41 @@ export default function LaundryServices() {
     return () => socket.off('laundryUpdated', fetchSummary);
   }, [socket, fetchSummary]);
 
-  const handleConfirmSubmit = async () => {
+  const handleConfirmSubmit = async (e) => {
+    if (e) e.preventDefault();
     if (submitting) return;
+    setFormErr('');
+
+    const parsedCount = Number(clothesCount);
+    if (!clothesCount || !Number.isInteger(parsedCount) || parsedCount < 1) {
+      setFormErr('Please enter a valid total number of clothes (whole number, at least 1).');
+      return;
+    }
+    const parsedWeight = Number(weightKg);
+    if (!weightKg || !Number.isFinite(parsedWeight) || parsedWeight <= 0) {
+      setFormErr('Please enter a valid total weight in KG (greater than 0).');
+      return;
+    }
+    if (Math.round(parsedWeight * 100) / 100 > MAX_WEIGHT_KG) {
+      setFormErr('Maximum allowed weight is 6.00 KG (inclusive). Please reduce your laundry weight.');
+      return;
+    }
+
     setSubmitting(true);
     setMsg('');
     setErr('');
     try {
-      const { data } = await api.post('/student/laundry/requests');
+      const { data } = await api.post('/student/laundry/requests', {
+        clothesCount: parsedCount,
+        weightKg: Math.round(parsedWeight * 100) / 100
+      });
       setMsg(data.message);
       setConfirmOpen(false);
+      setClothesCount('');
+      setWeightKg('');
       await fetchSummary();
-    } catch (e) {
-      setErr(e.response?.data?.message || 'Failed to submit laundry request.');
-      setConfirmOpen(false);
+    } catch (e2) {
+      setFormErr(e2.response?.data?.message || 'Failed to submit laundry request.');
     } finally {
       setSubmitting(false);
     }
@@ -104,13 +140,16 @@ export default function LaundryServices() {
           onClick={() => {
             setErr('');
             setMsg('');
+            setFormErr('');
+            setClothesCount('');
+            setWeightKg('');
             setConfirmOpen(true);
           }}
           disabled={!canSubmit}
           className="px-5 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-semibold text-sm shadow-lg shadow-primary-500/20 flex items-center gap-2 transition-colors"
         >
           <PlusCircle size={18} />
-          Submit Laundry
+          Submit Laundry Request
         </button>
       </div>
 
@@ -210,6 +249,56 @@ export default function LaundryServices() {
                     })}
                   </div>
 
+                  {/* Clothes Count & Weight Verification Details */}
+                  {(req.submittedClothesCount != null || req.actualClothesCount != null) && (
+                    <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-700 uppercase tracking-wider text-[11px]">
+                          Clothes Count &amp; Weight Verification
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full font-bold border text-[11px] ${
+                            VERIFICATION_BADGE[req.verificationStatus || 'PENDING'] || 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {req.verificationStatus === 'VERIFIED' ? 'VERIFIED / OK' : (req.verificationStatus || 'PENDING')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
+                          <div className="text-[10px] uppercase font-semibold text-slate-400">Submitted by You</div>
+                          <div className="font-semibold text-slate-800 mt-0.5">
+                            {req.submittedClothesCount != null ? `${req.submittedClothesCount} clothes` : '—'}
+                            {' • '}
+                            {req.submittedWeightKg != null ? `${Number(req.submittedWeightKg).toFixed(2)} KG` : '—'}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
+                          <div className="text-[10px] uppercase font-semibold text-slate-400">Verified by Admin</div>
+                          <div className="font-semibold text-slate-800 mt-0.5">
+                            {req.actualClothesCount != null ? `${req.actualClothesCount} clothes` : 'Pending'}
+                            {' • '}
+                            {req.actualWeightKg != null ? `${Number(req.actualWeightKg).toFixed(2)} KG` : 'Pending'}
+                          </div>
+                        </div>
+                      </div>
+                      {req.verificationNote && (
+                        <div className="text-slate-600">
+                          <span className="font-semibold">Admin Note:</span> {req.verificationNote}
+                        </div>
+                      )}
+                      {['COUNT MISMATCH', 'WEIGHT EXCEEDED', 'COUNT & WEIGHT MISMATCH'].includes(req.verificationStatus) && (
+                        <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 font-medium">
+                          {req.verificationStatus === 'WEIGHT EXCEEDED'
+                            ? 'Actual weight exceeds the 6.00 KG limit. Please reduce the load at the laundry counter.'
+                            : req.verificationStatus === 'COUNT MISMATCH'
+                              ? 'Actual clothes count does not match your submitted count. Please review with the laundry administrator.'
+                              : 'Both clothes count and weight (over 6.00 KG) need correction before washing can start.'}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {req.status === 'READY FOR COLLECTION' && (
                     <div className="mt-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium">
                       Your laundry is ready for collection. Please visit the laundry counter to collect your clothes.
@@ -236,10 +325,12 @@ export default function LaundryServices() {
               <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b">
                 <tr>
                   <th className="p-4">Request ID</th>
+                  <th className="p-4">Submitted</th>
+                  <th className="p-4">Verified</th>
+                  <th className="p-4">Verification</th>
                   <th className="p-4">Submission Date</th>
                   <th className="p-4">Wash Completion</th>
                   <th className="p-4">Collection Date</th>
-                  <th className="p-4">Wash Count</th>
                   <th className="p-4">Final Status</th>
                 </tr>
               </thead>
@@ -247,10 +338,28 @@ export default function LaundryServices() {
                 {historyRequests.map((r) => (
                   <tr key={r._id} className="hover:bg-slate-50">
                     <td className="p-4 font-mono font-semibold text-slate-800">{r.requestId}</td>
+                    <td className="p-4 text-xs">
+                      {r.submittedClothesCount != null
+                        ? `${r.submittedClothesCount} / ${Number(r.submittedWeightKg).toFixed(2)} KG`
+                        : '—'}
+                    </td>
+                    <td className="p-4 text-xs">
+                      {r.actualClothesCount != null
+                        ? `${r.actualClothesCount} / ${Number(r.actualWeightKg).toFixed(2)} KG`
+                        : '—'}
+                    </td>
+                    <td className="p-4">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                          VERIFICATION_BADGE[r.verificationStatus || 'PENDING'] || 'bg-slate-100'
+                        }`}
+                      >
+                        {r.verificationStatus === 'VERIFIED' ? 'VERIFIED / OK' : (r.verificationStatus || 'PENDING')}
+                      </span>
+                    </td>
                     <td className="p-4 text-xs">{new Date(r.createdAt).toLocaleString('en-IN')}</td>
                     <td className="p-4 text-xs">{r.washCompletedAt ? new Date(r.washCompletedAt).toLocaleString('en-IN') : '-'}</td>
                     <td className="p-4 text-xs">{r.collectedAt ? new Date(r.collectedAt).toLocaleString('en-IN') : '-'}</td>
-                    <td className="p-4 font-semibold">{r.washCount}</td>
                     <td className="p-4">
                       <span className={`px-2.5 py-1 rounded-full text-xs font-bold border ${STATUS_BADGE[r.status]}`}>
                         {r.status}
@@ -267,7 +376,10 @@ export default function LaundryServices() {
       {/* Confirmation Popup */}
       {confirmOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4 animate-fade-in">
+          <form
+            onSubmit={handleConfirmSubmit}
+            className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4 animate-fade-in"
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-800">Confirm Laundry Submission</h3>
               <button type="button" onClick={() => setConfirmOpen(false)} className="text-slate-400 hover:text-slate-600">
@@ -275,12 +387,68 @@ export default function LaundryServices() {
               </button>
             </div>
             <p className="text-sm text-slate-600">
-              Are you sure you want to submit 1 laundry wash request? One wash will be deducted only after the laundry administrator marks washing as completed.
+              Enter your clothes count and total weight (maximum <strong>6.00 KG</strong> inclusive). One wash is deducted only after the administrator marks washing as completed.
             </p>
             <div className="p-3.5 rounded-xl bg-primary-50 border border-primary-100 flex items-center justify-between text-sm">
               <span className="font-medium text-slate-700">Remaining Wash Balance</span>
               <span className="font-bold text-primary-700">{sub?.remainingWashes ?? 0} / {sub?.totalWashes ?? 40}</span>
             </div>
+
+            {formErr && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-center gap-2">
+                <AlertTriangle size={15} className="shrink-0" /> {formErr}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Number of Clothes (total pieces) <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={clothesCount}
+                  onChange={(e) => {
+                    setClothesCount(e.target.value);
+                    setFormErr('');
+                  }}
+                  placeholder="e.g. 20"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Total Weight (KG) <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  required
+                  value={weightKg}
+                  onChange={(e) => {
+                    setWeightKg(e.target.value);
+                    const val = Number(e.target.value);
+                    if (e.target.value && Number.isFinite(val) && Math.round(val * 100) / 100 > MAX_WEIGHT_KG) {
+                      setFormErr('Maximum allowed weight is 6.00 KG (inclusive).');
+                    } else {
+                      setFormErr('');
+                    }
+                  }}
+                  placeholder="e.g. 5.50"
+                  className={`w-full px-3 py-2 border rounded-xl focus:outline-none focus:ring-2 ${
+                    weightKg && Number(weightKg) > MAX_WEIGHT_KG
+                      ? 'border-red-400 focus:ring-red-500'
+                      : 'border-slate-200 focus:ring-primary-500'
+                  }`}
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Max allowed: 6.00 KG</p>
+              </div>
+            </div>
+
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
@@ -291,16 +459,15 @@ export default function LaundryServices() {
                 Cancel
               </button>
               <button
-                type="button"
-                onClick={handleConfirmSubmit}
-                disabled={submitting}
+                type="submit"
+                disabled={submitting || (weightKg !== '' && Number(weightKg) > MAX_WEIGHT_KG)}
                 className="px-5 py-2 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-sm font-semibold flex items-center gap-2 disabled:opacity-70"
               >
                 {submitting && <Loader2 size={15} className="animate-spin" />}
                 {submitting ? 'Submitting...' : 'Confirm Submission'}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

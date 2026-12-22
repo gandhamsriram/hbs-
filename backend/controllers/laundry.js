@@ -372,8 +372,28 @@ exports.getStudentLaundrySummary = async (req, res) => {
   }
 };
 
+const MAX_LAUNDRY_WEIGHT_KG = 6.0;
+
 exports.submitLaundryRequest = async (req, res) => {
   try {
+    const rawCount = req.body?.clothesCount ?? req.body?.submittedClothesCount;
+    const rawWeight = req.body?.weightKg ?? req.body?.submittedWeightKg;
+
+    const clothesCount = Number(rawCount);
+    if (rawCount === undefined || rawCount === null || rawCount === '' || !Number.isInteger(clothesCount) || clothesCount < 1) {
+      return res.status(400).json({ message: 'Please enter a valid total number of clothes (whole number, at least 1).' });
+    }
+
+    const weightParsed = Number(rawWeight);
+    if (rawWeight === undefined || rawWeight === null || rawWeight === '' || !Number.isFinite(weightParsed) || weightParsed <= 0) {
+      return res.status(400).json({ message: 'Please enter a valid total weight in KG (greater than 0).' });
+    }
+
+    const weightKg = Math.round(weightParsed * 100) / 100;
+    if (weightKg > MAX_LAUNDRY_WEIGHT_KG) {
+      return res.status(400).json({ message: 'Maximum allowed laundry weight is 6.00 KG.' });
+    }
+
     const student = await User.findById(req.user.id).select('userId name assignedBlock').lean();
     if (!student) {
       return res.status(404).json({ message: 'Student account not found.' });
@@ -438,13 +458,16 @@ exports.submitLaundryRequest = async (req, res) => {
       roomNumber,
       block,
       washCount: 1,
+      submittedClothesCount: clothesCount,
+      submittedWeightKg: weightKg,
+      verificationStatus: 'PENDING',
       status: 'SUBMITTED',
       statusHistory: [
         {
           status: 'SUBMITTED',
           timestamp: now,
           updatedBy: req.user.id,
-          note: 'Laundry request submitted by student'
+          note: `Submitted: ${clothesCount} clothes, ${weightKg.toFixed(2)} KG`
         }
       ]
     });
@@ -455,7 +478,7 @@ exports.submitLaundryRequest = async (req, res) => {
         recipientRole: 'student',
         link: '/laundry',
         title: 'Laundry Request Submitted',
-        message: `Your laundry request ${requestId} has been submitted and is awaiting washing.`,
+        message: `Your laundry request ${requestId} (${clothesCount} clothes, ${weightKg.toFixed(2)} KG) has been submitted and is awaiting verification.`,
         type: 'info'
       }),
       Notification.create({
@@ -463,7 +486,7 @@ exports.submitLaundryRequest = async (req, res) => {
         recipientRole: 'admin',
         link: '/admin/laundry',
         title: 'New Laundry Request Received',
-        message: `${student.name} (${student.userId}, Room ${roomNumber}) submitted laundry request ${requestId}.`,
+        message: `${student.userId} (Room ${roomNumber}) submitted ${requestId}: ${clothesCount} clothes, ${weightKg.toFixed(2)} KG.`,
         type: 'info'
       })
     ]);
@@ -597,6 +620,27 @@ exports.updateLaundryRequestStatus = async (req, res) => {
     req.previousState = { status: requestDoc.status, washDeducted: requestDoc.washDeducted };
 
     if (nextStatus === 'WASHING') {
+      const hasSubmittedDetails =
+        requestDoc.submittedClothesCount !== null &&
+        requestDoc.submittedClothesCount !== undefined;
+      if (hasSubmittedDetails) {
+        if (requestDoc.verificationStatus === 'PENDING') {
+          return res.status(400).json({
+            message: 'Please verify actual clothes count and weight before starting washing.'
+          });
+        }
+        if (requestDoc.actualWeightKg !== null && requestDoc.actualWeightKg > MAX_LAUNDRY_WEIGHT_KG) {
+          return res.status(400).json({
+            message: `Weight exceeded (${Number(requestDoc.actualWeightKg).toFixed(2)} KG > 6.00 KG). Re-weigh at 6.00 KG or below before washing.`
+          });
+        }
+        if (!['VERIFIED', 'RESOLVED'].includes(requestDoc.verificationStatus)) {
+          return res.status(400).json({
+            message: `Cannot start washing while verification status is ${requestDoc.verificationStatus}. Resolve the mismatch first.`
+          });
+        }
+      }
+
       const updated = await LaundryRequest.findOneAndUpdate(
         { _id: requestDoc._id, status: 'SUBMITTED' },
         {
@@ -794,6 +838,131 @@ exports.updateLaundryRequestStatus = async (req, res) => {
 
       return res.json({ message: `Laundry ${updated.requestId} marked as COLLECTED.`, request: updated });
     }
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+exports.verifyLaundryRequest = async (req, res) => {
+  try {
+    const requestDoc = await LaundryRequest.findById(req.params.id);
+    if (!requestDoc) {
+      return res.status(404).json({ message: 'Laundry request not found.' });
+    }
+    if (requestDoc.status !== 'SUBMITTED') {
+      return res.status(400).json({
+        message: 'Clothes count and weight verification can only be updated while the request status is SUBMITTED.'
+      });
+    }
+
+    const rawCount = req.body?.actualClothesCount;
+    const rawWeight = req.body?.actualWeightKg;
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+    const resolveMismatch = Boolean(req.body?.resolveMismatch);
+
+    const actualCount = Number(rawCount);
+    if (rawCount === undefined || rawCount === null || rawCount === '' || !Number.isInteger(actualCount) || actualCount < 0) {
+      return res.status(400).json({ message: 'Please enter a valid actual number of clothes (whole number, 0 or more).' });
+    }
+
+    const weightParsed = Number(rawWeight);
+    if (rawWeight === undefined || rawWeight === null || rawWeight === '' || !Number.isFinite(weightParsed) || weightParsed <= 0) {
+      return res.status(400).json({ message: 'Please enter a valid actual weight in KG (greater than 0).' });
+    }
+
+    const actualWeight = Math.round(weightParsed * 100) / 100;
+    const countMatches =
+      requestDoc.submittedClothesCount === null ||
+      requestDoc.submittedClothesCount === undefined ||
+      actualCount === requestDoc.submittedClothesCount;
+    const weightOk = actualWeight <= MAX_LAUNDRY_WEIGHT_KG;
+
+    let status;
+    if (countMatches && weightOk) {
+      status = 'VERIFIED';
+    } else if (!countMatches && weightOk) {
+      status = 'COUNT MISMATCH';
+    } else if (countMatches && !weightOk) {
+      status = 'WEIGHT EXCEEDED';
+    } else {
+      status = 'COUNT & WEIGHT MISMATCH';
+    }
+
+    if (resolveMismatch && status !== 'VERIFIED') {
+      if (!weightOk) {
+        return res.status(400).json({
+          message: `Cannot resolve WEIGHT EXCEEDED (${actualWeight.toFixed(2)} KG). Actual weight must be 6.00 KG or below.`
+        });
+      }
+      if (!note) {
+        return res.status(400).json({
+          message: 'Please provide a resolution note explaining how the count mismatch was resolved.'
+        });
+      }
+      status = 'RESOLVED';
+    }
+
+    const now = new Date();
+    const adminUserId = req.user.userId || 'admin';
+    req.previousState = {
+      actualClothesCount: requestDoc.actualClothesCount,
+      actualWeightKg: requestDoc.actualWeightKg,
+      verificationStatus: requestDoc.verificationStatus
+    };
+
+    const updated = await LaundryRequest.findByIdAndUpdate(
+      requestDoc._id,
+      {
+        $set: {
+          actualClothesCount: actualCount,
+          actualWeightKg: actualWeight,
+          verificationStatus: status,
+          verifiedByAdminId: req.user.id,
+          verifiedByAdminUserId: adminUserId,
+          verifiedAt: now,
+          verificationNote: note
+        },
+        $push: {
+          verificationHistory: {
+            actualClothesCount: actualCount,
+            actualWeightKg: actualWeight,
+            status,
+            note,
+            verifiedByAdminId: req.user.id,
+            verifiedByAdminUserId: adminUserId,
+            timestamp: now
+          }
+        }
+      },
+      { new: true }
+    ).select('-collectionTokenHash -collectionTokenRaw');
+
+    const notifType = status === 'VERIFIED' || status === 'RESOLVED' ? 'success' : 'warning';
+    const notifMsg =
+      status === 'VERIFIED'
+        ? `VERIFIED / OK: Your laundry (${updated.requestId}) passed verification (${actualCount} clothes, ${actualWeight.toFixed(2)} KG).`
+        : status === 'RESOLVED'
+          ? `Your laundry (${updated.requestId}) count mismatch was resolved by admin (${actualCount} clothes, ${actualWeight.toFixed(2)} KG). ${note}`
+          : `Verification flagged ${status} for ${updated.requestId}. Submitted: ${updated.submittedClothesCount ?? '-'} clothes / ${updated.submittedWeightKg != null ? updated.submittedWeightKg.toFixed(2) : '-'} KG. Actual: ${actualCount} clothes / ${actualWeight.toFixed(2)} KG.${note ? ` Note: ${note}` : ''}`;
+
+    await Notification.create({
+      studentId: updated.studentId,
+      recipientRole: 'student',
+      link: '/laundry',
+      title: `Laundry Verification: ${status}`,
+      message: notifMsg,
+      type: notifType
+    });
+
+    if (req.io) {
+      req.io.emit('laundryUpdated', { studentId: updated.studentId, requestId: updated.requestId });
+      req.io.emit('notificationCreated', { studentId: updated.studentId });
+    }
+
+    res.json({
+      message: `Verification recorded: ${status}`,
+      request: updated
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

@@ -31,6 +31,17 @@ const STATUS_BADGE = {
   COLLECTED: 'bg-emerald-100 text-emerald-700'
 };
 
+const VERIFICATION_BADGE = {
+  PENDING: 'bg-slate-100 text-slate-600 border-slate-200',
+  VERIFIED: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+  RESOLVED: 'bg-teal-100 text-teal-700 border-teal-200',
+  'COUNT MISMATCH': 'bg-amber-100 text-amber-800 border-amber-300',
+  'WEIGHT EXCEEDED': 'bg-red-100 text-red-700 border-red-300',
+  'COUNT & WEIGHT MISMATCH': 'bg-red-100 text-red-700 border-red-300'
+};
+
+const MAX_WEIGHT_KG = 6.0;
+
 export default function LaundryManager() {
   const [settings, setSettings] = useState({
     enabled: true,
@@ -65,6 +76,14 @@ export default function LaundryManager() {
   const [washBusy, setWashBusy] = useState(false);
   const [historyData, setHistoryData] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+
+  // Clothes Count & Weight Verification modal
+  const [verifyTarget, setVerifyTarget] = useState(null);
+  const [actualCountInput, setActualCountInput] = useState('');
+  const [actualWeightInput, setActualWeightInput] = useState('');
+  const [verifyNoteInput, setVerifyNoteInput] = useState('');
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyModalErr, setVerifyModalErr] = useState('');
 
   const socket = useSocket();
 
@@ -175,6 +194,68 @@ export default function LaundryManager() {
     }
   };
 
+  const openVerifyModal = (reqObj) => {
+    setVerifyTarget(reqObj);
+    // Keep actual fields empty until admin manually enters them
+    setActualCountInput(
+      reqObj.actualClothesCount != null ? String(reqObj.actualClothesCount) : ''
+    );
+    setActualWeightInput(
+      reqObj.actualWeightKg != null ? String(reqObj.actualWeightKg) : ''
+    );
+    setVerifyNoteInput(reqObj.verificationNote || '');
+    setVerifyModalErr('');
+  };
+
+  const handleSubmitVerification = async (resolveMismatch = false) => {
+    if (!verifyTarget || verifyBusy) return;
+    setVerifyModalErr('');
+    const parsedCount = Number(actualCountInput);
+    const parsedWeight = Number(actualWeightInput);
+    if (actualCountInput === '' || !Number.isInteger(parsedCount) || parsedCount < 0) {
+      setVerifyModalErr('Enter a valid actual clothes count (whole number, 0 or more).');
+      return;
+    }
+    if (actualWeightInput === '' || !Number.isFinite(parsedWeight) || parsedWeight <= 0) {
+      setVerifyModalErr('Enter a valid actual weight in KG (greater than 0).');
+      return;
+    }
+    if (resolveMismatch && parsedWeight > MAX_WEIGHT_KG) {
+      setVerifyModalErr('Actual weight must be 6.00 KG or below before resolving.');
+      return;
+    }
+    if (resolveMismatch && !verifyNoteInput.trim()) {
+      setVerifyModalErr('Please enter a resolution note before resolving the mismatch.');
+      return;
+    }
+
+    setVerifyBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      const { data } = await api.put(`/admin/laundry/requests/${verifyTarget._id}/verify`, {
+        actualClothesCount: parsedCount,
+        actualWeightKg: Math.round(parsedWeight * 100) / 100,
+        note: verifyNoteInput.trim(),
+        resolveMismatch
+      });
+      const statusLabel =
+        data.request?.verificationStatus === 'VERIFIED'
+          ? 'VERIFIED / OK — You can now click Start Washing.'
+          : data.request?.verificationStatus;
+      setMsg(`Verification recorded: ${statusLabel}`);
+      setVerifyTarget(data.request);
+      await fetchData();
+      if (['VERIFIED', 'RESOLVED'].includes(data.request?.verificationStatus)) {
+        setVerifyTarget(null);
+      }
+    } catch (e) {
+      setVerifyModalErr(e.response?.data?.message || 'Failed to save verification.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
   const handleAdvanceStatus = async (reqId, nextStatus) => {
     setMsg('');
     setErr('');
@@ -200,7 +281,7 @@ export default function LaundryManager() {
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-slate-800">Laundry Management</h1>
             <p className="text-sm text-slate-500">
-              Manage student laundry requests, QR/PIN collection verification, and subscription settings
+              Manage student laundry requests, clothes count &amp; weight verification, and subscription settings
             </p>
           </div>
         </div>
@@ -301,15 +382,15 @@ export default function LaundryManager() {
                 <table className="w-full text-left text-sm text-slate-600">
                   <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b">
                     <tr>
-                      <th className="p-4">Request ID</th>
-                      <th className="p-4">Roll Number</th>
-                      <th className="p-4">Room Number</th>
-                      <th className="p-4">Block</th>
-                      <th className="p-4">Submission Date</th>
-                      <th className="p-4">Wash Count</th>
-                      <th className="p-4">Current Status</th>
-                      <th className="p-4">Collection Date</th>
-                      <th className="p-4 text-right">Actions</th>
+                      <th className="p-3">Request ID</th>
+                      <th className="p-3">Roll Number</th>
+                      <th className="p-3">Room / Block</th>
+                      <th className="p-3">Submitted</th>
+                      <th className="p-3">Actual Received</th>
+                      <th className="p-3">Verification</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3">Submitted On</th>
+                      <th className="p-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -320,32 +401,72 @@ export default function LaundryManager() {
                         </td>
                       </tr>
                     ) : (
-                      requests.map((r) => (
+                      requests.map((r) => {
+                        const vStatus = r.verificationStatus || 'PENDING';
+                        const hasDetails = r.submittedClothesCount != null;
+                        const canStartWash = !hasDetails || ['VERIFIED', 'RESOLVED'].includes(vStatus);
+                        return (
                         <tr key={r._id} className="hover:bg-slate-50">
-                          <td className="p-4 font-mono font-bold text-slate-800 text-xs">{r.requestId}</td>
-                          <td className="p-4 font-mono font-semibold text-slate-800 text-xs">{r.rollNumber}</td>
-                          <td className="p-4 text-xs font-medium">{r.roomNumber || 'N/A'}</td>
-                          <td className="p-4 text-xs">{r.block || 'N/A'}</td>
-                          <td className="p-4 text-xs">{new Date(r.createdAt).toLocaleString('en-IN')}</td>
-                          <td className="p-4 font-semibold">{r.washCount}</td>
-                          <td className="p-4">
+                          <td className="p-3 font-mono font-bold text-slate-800 text-xs">{r.requestId}</td>
+                          <td className="p-3 font-mono font-semibold text-slate-800 text-xs">{r.rollNumber}</td>
+                          <td className="p-3 text-xs">
+                            <div className="font-medium text-slate-800">{r.roomNumber || 'N/A'}</div>
+                            <div className="text-[11px] text-slate-400">{r.block || 'N/A'}</div>
+                          </td>
+                          <td className="p-3 text-xs">
+                            {hasDetails ? (
+                              <>
+                                <div className="font-semibold text-slate-800">{r.submittedClothesCount} clothes</div>
+                                <div className="text-[11px] text-slate-500">{Number(r.submittedWeightKg).toFixed(2)} KG</div>
+                              </>
+                            ) : '—'}
+                          </td>
+                          <td className="p-3 text-xs">
+                            {r.actualClothesCount != null ? (
+                              <>
+                                <div className="font-semibold text-slate-800">{r.actualClothesCount} clothes</div>
+                                <div className="text-[11px] text-slate-500">{Number(r.actualWeightKg).toFixed(2)} KG</div>
+                              </>
+                            ) : '—'}
+                          </td>
+                          <td className="p-3">
+                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border inline-block ${VERIFICATION_BADGE[vStatus] || 'bg-slate-100'}`}>
+                              {vStatus === 'VERIFIED' ? 'VERIFIED / OK' : vStatus}
+                            </span>
+                          </td>
+                          <td className="p-3">
                             <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${STATUS_BADGE[r.status] || 'bg-slate-100'}`}>
                               {r.status}
                             </span>
                           </td>
-                          <td className="p-4 text-xs">
-                            {r.collectedAt ? new Date(r.collectedAt).toLocaleString('en-IN') : '—'}
+                          <td className="p-3 text-xs">
+                            <div>{new Date(r.createdAt).toLocaleString('en-IN')}</div>
+                            {r.collectedAt && (
+                              <div className="text-[11px] text-emerald-600">
+                                Collected: {new Date(r.collectedAt).toLocaleDateString('en-IN')}
+                              </div>
+                            )}
                           </td>
-                          <td className="p-4 text-right">
+                          <td className="p-3 text-right">
                             {r.status === 'SUBMITTED' && (
-                              <button
-                                type="button"
-                                disabled={actionId === r._id}
-                                onClick={() => handleAdvanceStatus(r._id, 'WASHING')}
-                                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-60"
-                              >
-                                Start Washing
-                              </button>
+                              <div className="inline-flex flex-wrap justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openVerifyModal(r)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold"
+                                >
+                                  {vStatus === 'PENDING' ? 'Verify' : canStartWash ? 'Edit Check' : 'Review'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={actionId === r._id || !canStartWash}
+                                  title={!canStartWash ? 'Verify count & weight (<= 6.00 KG) before starting washing' : 'Start Washing'}
+                                  onClick={() => handleAdvanceStatus(r._id, 'WASHING')}
+                                  className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                  Start Washing
+                                </button>
+                              </div>
                             )}
                             {r.status === 'WASHING' && (
                               <button
@@ -384,7 +505,8 @@ export default function LaundryManager() {
                             )}
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -571,6 +693,171 @@ export default function LaundryManager() {
           </div>
         )}
       </div>
+
+      {/* Clothes Count & Weight Verification Modal */}
+      {verifyTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4 animate-fade-in max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-slate-800">Verify Clothes Count &amp; Weight</h3>
+                <p className="text-xs text-slate-500 font-mono">
+                  {verifyTarget.requestId} &bull; {verifyTarget.rollNumber} &bull; Room {verifyTarget.roomNumber || 'N/A'}
+                </p>
+              </div>
+              <button type="button" onClick={() => setVerifyTarget(null)} className="text-slate-400 hover:text-slate-600">
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="text-slate-400 uppercase font-semibold text-[10px]">Student Submitted Count</div>
+                <div className="font-bold text-slate-800 text-sm mt-0.5">
+                  {verifyTarget.submittedClothesCount != null ? `${verifyTarget.submittedClothesCount} clothes` : 'N/A'}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400 uppercase font-semibold text-[10px]">Student Submitted Weight</div>
+                <div className="font-bold text-slate-800 text-sm mt-0.5">
+                  {verifyTarget.submittedWeightKg != null ? `${Number(verifyTarget.submittedWeightKg).toFixed(2)} KG` : 'N/A'}
+                </div>
+              </div>
+            </div>
+
+            {verifyModalErr && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                {verifyModalErr}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Actual Clothes Count Received</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={actualCountInput}
+                  onChange={(e) => {
+                    setActualCountInput(e.target.value);
+                    setVerifyModalErr('');
+                  }}
+                  placeholder="e.g. 20"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Actual Weight Measured (KG)</label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={actualWeightInput}
+                  onChange={(e) => {
+                    setActualWeightInput(e.target.value);
+                    setVerifyModalErr('');
+                  }}
+                  placeholder="e.g. 5.80"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Accepted: &le; 6.00 KG (inclusive)</p>
+              </div>
+            </div>
+
+            {(() => {
+              if (actualCountInput === '' || actualWeightInput === '') return null;
+              const c = Number(actualCountInput);
+              const w = Math.round(Number(actualWeightInput) * 100) / 100;
+              if (!Number.isInteger(c) || !Number.isFinite(w) || w <= 0) return null;
+              const countOk = verifyTarget.submittedClothesCount == null || c === verifyTarget.submittedClothesCount;
+              const weightOk = w <= MAX_WEIGHT_KG;
+              const previewStatus =
+                countOk && weightOk
+                  ? 'VERIFIED'
+                  : !countOk && weightOk
+                    ? 'COUNT MISMATCH'
+                    : countOk && !weightOk
+                      ? 'WEIGHT EXCEEDED'
+                      : 'COUNT & WEIGHT MISMATCH';
+              return (
+                <div className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-between ${VERIFICATION_BADGE[previewStatus]}`}>
+                  <span>Verification Result Preview</span>
+                  <span>{previewStatus === 'VERIFIED' ? 'VERIFIED / OK' : previewStatus}</span>
+                </div>
+              );
+            })()}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Admin Note / Mismatch Resolution Note
+              </label>
+              <textarea
+                rows={2}
+                value={verifyNoteInput}
+                onChange={(e) => setVerifyNoteInput(e.target.value)}
+                placeholder="Optional note (required when resolving a count mismatch)"
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setVerifyTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
+              >
+                Cancel
+              </button>
+              {verifyTarget.submittedClothesCount != null &&
+                actualCountInput !== '' &&
+                Number(actualCountInput) !== verifyTarget.submittedClothesCount &&
+                actualWeightInput !== '' &&
+                Math.round(Number(actualWeightInput) * 100) / 100 <= MAX_WEIGHT_KG && (
+                  <button
+                    type="button"
+                    disabled={verifyBusy}
+                    onClick={() => handleSubmitVerification(true)}
+                    className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-60"
+                  >
+                    Resolve Count Mismatch
+                  </button>
+                )}
+              <button
+                type="button"
+                disabled={verifyBusy}
+                onClick={() => handleSubmitVerification(false)}
+                className="px-5 py-2 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {verifyBusy && <Loader2 size={14} className="animate-spin" />}
+                Verify
+              </button>
+            </div>
+
+            {Array.isArray(verifyTarget.verificationHistory) && verifyTarget.verificationHistory.length > 0 && (
+              <div className="pt-3 border-t space-y-2">
+                <div className="text-[11px] uppercase font-bold text-slate-500">Verification History</div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {[...verifyTarget.verificationHistory].reverse().map((vh, idx) => (
+                    <div key={idx} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-0.5">
+                      <div className="flex items-center justify-between font-bold">
+                        <span>{vh.status}</span>
+                        <span className="font-normal text-slate-400 text-[10px]">
+                          {new Date(vh.timestamp).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      <div className="text-slate-600">
+                        {vh.actualClothesCount} clothes &bull; {Number(vh.actualWeightKg).toFixed(2)} KG &bull; By {vh.verifiedByAdminUserId || 'admin'}
+                      </div>
+                      {vh.note && <div className="text-slate-500 italic">{vh.note}</div>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Record Wash Confirmation Modal */}
       {recordTarget && (

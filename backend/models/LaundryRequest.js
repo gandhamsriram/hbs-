@@ -11,6 +11,20 @@ const statusHistorySchema = new mongoose.Schema({
   note: { type: String, default: '' }
 }, { _id: false });
 
+const verificationHistorySchema = new mongoose.Schema({
+  actualClothesCount: { type: Number, required: true, min: 0 },
+  actualWeightKg: { type: Number, required: true, min: 0 },
+  status: {
+    type: String,
+    enum: ['VERIFIED', 'COUNT MISMATCH', 'WEIGHT EXCEEDED', 'COUNT & WEIGHT MISMATCH', 'RESOLVED'],
+    required: true
+  },
+  note: { type: String, default: '' },
+  verifiedByAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  verifiedByAdminUserId: { type: String, default: '' },
+  timestamp: { type: Date, default: Date.now }
+}, { _id: false });
+
 const laundryRequestSchema = new mongoose.Schema({
   requestId: { type: String, required: true, unique: true },
   studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
@@ -20,6 +34,20 @@ const laundryRequestSchema = new mongoose.Schema({
   roomNumber: { type: String, default: 'N/A' },
   block: { type: String, default: 'N/A' },
   washCount: { type: Number, default: 1, min: 1, max: 1 },
+  submittedClothesCount: { type: Number, default: null, min: 1 },
+  submittedWeightKg: { type: Number, default: null, min: 0.01 },
+  actualClothesCount: { type: Number, default: null, min: 0 },
+  actualWeightKg: { type: Number, default: null, min: 0 },
+  verificationStatus: {
+    type: String,
+    enum: ['PENDING', 'VERIFIED', 'COUNT MISMATCH', 'WEIGHT EXCEEDED', 'COUNT & WEIGHT MISMATCH', 'RESOLVED'],
+    default: 'PENDING'
+  },
+  verifiedByAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  verifiedByAdminUserId: { type: String, default: null },
+  verifiedAt: { type: Date, default: null },
+  verificationNote: { type: String, default: '' },
+  verificationHistory: [verificationHistorySchema],
   status: {
     type: String,
     enum: ['SUBMITTED', 'WASHING', 'WASH COMPLETED', 'READY FOR COLLECTION', 'COLLECTED'],
