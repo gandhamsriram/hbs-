@@ -24,6 +24,7 @@ router.get('/notifications', studentController.getMyNotifications);
 router.put('/notifications/read', studentController.markNotificationsRead);
 router.get('/complaints', supportController.getMyComplaints);
 router.post('/complaints', supportController.createComplaint);
+router.post('/complaints/unblock-request', supportController.createLaundryUnblockRequest);
 router.get('/announcements', supportController.getAnnouncements);
 
 // Security Questions

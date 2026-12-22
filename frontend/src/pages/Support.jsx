@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
-import { LifeBuoy, Send, CheckCircle2, Clock, AlertCircle, ImagePlus, Mail } from 'lucide-react';
+import { LifeBuoy, Send, CheckCircle2, Clock, AlertCircle, ImagePlus, Mail, KeyRound } from 'lucide-react';
 
 const CATEGORIES = [
   'Room Maintenance',
@@ -20,7 +21,14 @@ export default function Support() {
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [studentEmail, setStudentEmail] = useState('');
+  const [blockedLaundry, setBlockedLaundry] = useState([]);
+  const [selectedUnblockId, setSelectedUnblockId] = useState('');
+  const [unblockReason, setUnblockReason] = useState('');
+  const [unblockSubmitting, setUnblockSubmitting] = useState(false);
+  const [unblockMsg, setUnblockMsg] = useState('');
+  const [unblockErr, setUnblockErr] = useState('');
   const { user } = useAuth();
+  const location = useLocation();
 
   useEffect(() => {
     setStudentEmail(user?.email || '');
@@ -37,22 +45,59 @@ export default function Support() {
     imageAttachment: ''
   });
 
-  const fetchComplaints = async () => {
+  const fetchComplaints = useCallback(async () => {
     try {
-      const { data } = await api.get('/student/complaints');
-      setComplaints(data);
+      const [{ data: complaintsData }, { data: laundryData }] = await Promise.all([
+        api.get('/student/complaints'),
+        api.get('/student/laundry/summary').catch(() => ({ data: { requests: [] } }))
+      ]);
+      setComplaints(complaintsData);
+      const locked = (laundryData?.requests || []).filter(
+        (r) => r.status === 'READY FOR COLLECTION' && r.collectionCodeLocked
+      );
+      setBlockedLaundry(locked);
+      const params = new URLSearchParams(location.search);
+      const queryId = params.get('unblockRequestId');
+      if (queryId && locked.some((r) => r._id === queryId)) {
+        setSelectedUnblockId(queryId);
+      } else if (locked.length > 0) {
+        setSelectedUnblockId((prev) => (locked.some((r) => r._id === prev) ? prev : locked[0]._id));
+      } else {
+        setSelectedUnblockId('');
+      }
     } catch (err) {
       console.error('Failed to load complaints', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [location.search]);
 
   useEffect(() => {
     fetchComplaints();
-  }, []);
+  }, [fetchComplaints]);
 
-  useRealtimeSync(['complaintsChanged', 'notificationCreated'], fetchComplaints, { intervalMs: 4000 });
+  useRealtimeSync(['complaintsChanged', 'laundryUpdated', 'notificationCreated'], fetchComplaints, { intervalMs: 4000 });
+
+  const handleUnblockSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedUnblockId || unblockSubmitting) return;
+    setUnblockMsg('');
+    setUnblockErr('');
+    setUnblockSubmitting(true);
+    try {
+      const { data } = await api.post('/student/complaints/unblock-request', {
+        laundryRequestId: selectedUnblockId,
+        reason: unblockReason.trim()
+      });
+      setUnblockMsg(data.message || 'Unblock request submitted.');
+      setUnblockReason('');
+      await fetchComplaints();
+    } catch (err) {
+      setUnblockErr(err.response?.data?.message || 'Failed to submit unblock request.');
+    } finally {
+      setUnblockSubmitting(false);
+    }
+  };
 
   const handleImageChange = (e) => {
     const file = e.target.files?.[0];
@@ -126,6 +171,84 @@ export default function Support() {
           <Mail size={16} /> Contact Admin
         </a>
       </div>
+
+      {/* Laundry Collection Code Unblock Request Card */}
+      {blockedLaundry.length > 0 && (() => {
+        const selectedReq = blockedLaundry.find((r) => r._id === selectedUnblockId) || blockedLaundry[0];
+        const pendingForSelected = complaints.some(
+          (c) =>
+            c.requestType === 'LAUNDRY_CODE_UNBLOCK' &&
+            String(c.laundryRequestId) === String(selectedReq?._id) &&
+            c.unblockStatus === 'PENDING'
+        );
+        return (
+          <div className="mb-8 bg-red-50/70 p-6 rounded-2xl border border-red-200 shadow-sm space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 bg-red-100 text-red-700 rounded-xl shrink-0">
+                <KeyRound size={20} />
+              </div>
+              <div>
+                <h2 className="text-lg font-bold text-red-900">Request Code Unblock</h2>
+                <p className="text-xs text-red-700 mt-0.5">
+                  Your 4-digit laundry collection code is blocked after 3 incorrect attempts. Submit an unblock request for admin review.
+                </p>
+              </div>
+            </div>
+
+            {unblockMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center gap-2">
+                <CheckCircle2 size={16} /> {unblockMsg}
+              </div>
+            )}
+            {unblockErr && (
+              <div className="p-3 rounded-xl bg-red-100 border border-red-300 text-red-800 text-xs flex items-center gap-2">
+                <AlertCircle size={16} /> {unblockErr}
+              </div>
+            )}
+
+            <form onSubmit={handleUnblockSubmit} className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+              <div>
+                <label className="block text-xs font-semibold text-red-900 mb-1">Blocked Laundry Request</label>
+                <select
+                  className="w-full px-3 py-2 border border-red-200 rounded-lg bg-white text-sm font-mono"
+                  value={selectedReq?._id || ''}
+                  onChange={(e) => setSelectedUnblockId(e.target.value)}
+                >
+                  {blockedLaundry.map((r) => (
+                    <option key={r._id} value={r._id}>
+                      {r.requestId} ({user?.userId || r.rollNumber})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-red-900 mb-1">Short Reason</label>
+                <input
+                  type="text"
+                  required
+                  disabled={pendingForSelected}
+                  className="w-full px-3 py-2 border border-red-200 rounded-lg bg-white text-sm disabled:bg-slate-100"
+                  placeholder="e.g. Wrong code entered by mistake"
+                  value={unblockReason}
+                  onChange={(e) => setUnblockReason(e.target.value)}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={unblockSubmitting || pendingForSelected}
+                className="bg-red-600 hover:bg-red-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold px-4 py-2 rounded-xl text-sm flex items-center justify-center gap-2"
+              >
+                <KeyRound size={15} />
+                {pendingForSelected
+                  ? 'Pending Admin Review'
+                  : unblockSubmitting
+                    ? 'Submitting...'
+                    : 'Request Code Unblock'}
+              </button>
+            </form>
+          </div>
+        );
+      })()}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm h-fit">
@@ -208,23 +331,43 @@ export default function Support() {
                     </span>
                     <h3 className="text-lg font-bold text-slate-800 mt-1">{c.subject}</h3>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700">
-                      Priority: {c.priority}
-                    </span>
-                    <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
-                      c.status === 'Resolved'
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : c.status === 'In Progress'
-                          ? 'bg-blue-100 text-blue-700'
-                          : c.status === 'Under Review'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-slate-100 text-slate-700'
-                    }`}>
-                      {c.status}
-                    </span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {c.requestType === 'LAUNDRY_CODE_UNBLOCK' ? (
+                      <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                        c.unblockStatus === 'APPROVED'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : c.unblockStatus === 'REJECTED'
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {c.unblockStatus || 'PENDING'}
+                      </span>
+                    ) : (
+                      <>
+                        <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700">
+                          Priority: {c.priority}
+                        </span>
+                        <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                          c.status === 'Resolved'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : c.status === 'In Progress'
+                              ? 'bg-blue-100 text-blue-700'
+                              : c.status === 'Under Review'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-100 text-slate-700'
+                        }`}>
+                          {c.status}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
+                {c.requestType === 'LAUNDRY_CODE_UNBLOCK' && (
+                  <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap gap-4">
+                    <span><strong>Laundry Request ID:</strong> <span className="font-mono">{c.laundryRequestCode}</span></span>
+                    <span><strong>Roll Number:</strong> <span className="font-mono">{c.studentRollNumber || user?.userId}</span></span>
+                  </div>
+                )}
                 <p className="text-sm text-slate-600">{c.description}</p>
                 {c.imageAttachment && (
                   <img src={c.imageAttachment} alt="Attachment" className="max-h-40 rounded-xl border border-slate-200 mt-2" />

@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
 import { useRealtimeSync } from '../../hooks/useRealtimeSync';
-import { LifeBuoy, CheckCircle2, Mail } from 'lucide-react';
+import { LifeBuoy, CheckCircle2, Mail, KeyRound, XCircle } from 'lucide-react';
 
 export default function ComplaintsManager() {
   const [complaints, setComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
+  const [decidingId, setDecidingId] = useState(null);
+  const [actionMsg, setActionMsg] = useState('');
+  const [actionErr, setActionErr] = useState('');
   const [form, setForm] = useState({ priority: 'Medium', status: 'Under Review', resolutionRemarks: '' });
 
   const fetchComplaints = async (showSpinner = false) => {
@@ -36,6 +39,31 @@ export default function ComplaintsManager() {
     }
   };
 
+  const handleUnblockDecision = async (ticket, decision) => {
+    if (decidingId) return;
+    const label = decision === 'APPROVE' ? 'APPROVE & UNBLOCK' : 'REJECT';
+    const note = window.prompt(
+      `${label} collection code request for ${ticket.laundryRequestCode} (${ticket.studentRollNumber || ticket.studentId?.userId})?\nOptional admin note:`
+    );
+    if (note === null) return;
+
+    setDecidingId(ticket._id);
+    setActionMsg('');
+    setActionErr('');
+    try {
+      const { data } = await api.post(`/admin/complaints/${ticket._id}/unblock-decision`, {
+        decision,
+        note: note.trim()
+      });
+      setActionMsg(data.message);
+      await fetchComplaints(false);
+    } catch (err) {
+      setActionErr(err.response?.data?.message || 'Failed to process unblock request.');
+    } finally {
+      setDecidingId(null);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto p-6 mt-8 animate-fade-in">
       <div className="flex items-center gap-3 mb-8">
@@ -54,52 +82,110 @@ export default function ComplaintsManager() {
         </div>
       </div>
 
+      {actionMsg && (
+        <div className="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm font-medium">
+          {actionMsg}
+        </div>
+      )}
+      {actionErr && (
+        <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium">
+          {actionErr}
+        </div>
+      )}
+
       {loading ? (
         <p className="text-slate-500">Loading complaints...</p>
       ) : complaints.length === 0 ? (
         <div className="bg-white p-8 rounded-2xl border text-center text-slate-500">No complaints submitted yet.</div>
       ) : (
         <div className="space-y-4">
-          {complaints.map((c) => (
-            <div key={c._id} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row justify-between gap-4">
+          {complaints.map((c) => {
+            const isUnblock = c.requestType === 'LAUNDRY_CODE_UNBLOCK';
+            return (
+            <div key={c._id} className={`bg-white p-5 rounded-2xl border shadow-sm flex flex-col md:flex-row justify-between gap-4 ${isUnblock ? 'border-red-200' : 'border-slate-200'}`}>
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-bold bg-primary-50 text-primary-700 px-2.5 py-0.5 rounded-full">{c.category}</span>
-                  <span className="text-xs font-mono text-slate-500">{c.studentId?.userId} ({c.studentId?.name})</span>
-                  <span className="text-xs font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded-full">Priority: {c.priority}</span>
-                  <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${c.status === 'Resolved' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>{c.status}</span>
+                  <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${isUnblock ? 'bg-red-100 text-red-700' : 'bg-primary-50 text-primary-700'}`}>
+                    {isUnblock ? 'CODE UNBLOCK REQUEST' : c.category}
+                  </span>
+                  <span className="text-xs font-mono text-slate-600 font-semibold">
+                    {c.studentRollNumber || c.studentId?.userId}
+                  </span>
+                  {isUnblock && c.laundryRequestCode && (
+                    <span className="text-xs font-mono bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full font-bold">
+                      {c.laundryRequestCode}
+                    </span>
+                  )}
+                  <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                    isUnblock
+                      ? c.unblockStatus === 'APPROVED'
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : c.unblockStatus === 'REJECTED'
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-800'
+                      : c.status === 'Resolved'
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-amber-100 text-amber-800'
+                  }`}>
+                    {isUnblock ? (c.unblockStatus || 'PENDING') : c.status}
+                  </span>
                 </div>
                 <h3 className="text-lg font-bold text-slate-800">{c.subject}</h3>
-                <p className="text-sm text-slate-600">{c.description}</p>
+                <p className="text-sm text-slate-600"><strong>Reason:</strong> {c.description}</p>
+                <p className="text-xs text-slate-400">Requested: {new Date(c.createdAt).toLocaleString('en-IN')}</p>
                 {c.resolutionRemarks && (
                   <p className="text-xs text-emerald-700 bg-emerald-50 p-2 rounded-lg border border-emerald-200">
-                    <strong>Resolution:</strong> {c.resolutionRemarks}
+                    <strong>Admin Decision:</strong> {c.resolutionRemarks}
                   </p>
                 )}
               </div>
 
-              <div className="shrink-0 flex items-start gap-2">
-                {c.studentId?.email && (
-                  <a
-                    href={`mailto:${c.studentId.email}?subject=${encodeURIComponent(`Re: ${c.subject} (HostelEase Support)`)}`}
-                    className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5"
-                  >
-                    <Mail size={14} /> Reply
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditing(c);
-                    setForm({ priority: c.priority, status: c.status, resolutionRemarks: c.resolutionRemarks || '' });
-                  }}
-                  className="bg-primary-600 hover:bg-primary-700 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5"
-                >
-                  <CheckCircle2 size={15} /> Update Ticket
-                </button>
+              <div className="shrink-0 flex items-start gap-2 flex-wrap">
+                {isUnblock && c.unblockStatus === 'PENDING' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={decidingId === c._id}
+                      onClick={() => handleUnblockDecision(c, 'APPROVE')}
+                      className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <KeyRound size={14} /> APPROVE &amp; UNBLOCK
+                    </button>
+                    <button
+                      type="button"
+                      disabled={decidingId === c._id}
+                      onClick={() => handleUnblockDecision(c, 'REJECT')}
+                      className="bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <XCircle size={14} /> REJECT
+                    </button>
+                  </>
+                ) : !isUnblock ? (
+                  <>
+                    {c.studentId?.email && (
+                      <a
+                        href={`mailto:${c.studentId.email}?subject=${encodeURIComponent(`Re: ${c.subject} (HostelEase Support)`)}`}
+                        className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5"
+                      >
+                        <Mail size={14} /> Reply
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditing(c);
+                        setForm({ priority: c.priority, status: c.status, resolutionRemarks: c.resolutionRemarks || '' });
+                      }}
+                      className="bg-primary-600 hover:bg-primary-700 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <CheckCircle2 size={15} /> Update Ticket
+                    </button>
+                  </>
+                ) : null}
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

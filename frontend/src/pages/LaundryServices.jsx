@@ -296,13 +296,21 @@ export default function LaundryServices() {
 
                   {req.status === 'READY FOR COLLECTION' && (
                     req.collectionCodeLocked ? (
-                      <div className="mt-3 p-4 rounded-xl bg-red-50 border border-red-300 text-xs text-red-800 space-y-1">
-                        <div className="font-bold uppercase tracking-wider flex items-center gap-1.5">
-                          <AlertTriangle size={14} /> Collection Code Blocked
+                      <div className="mt-3 p-4 rounded-xl bg-red-50 border border-red-300 flex flex-wrap items-center justify-between gap-3 text-xs text-red-800">
+                        <div className="space-y-1">
+                          <div className="font-bold uppercase tracking-wider flex items-center gap-1.5">
+                            <AlertTriangle size={14} /> Collection Code Blocked
+                          </div>
+                          <p>
+                            Too many incorrect attempts. Your collection code has been blocked for security. Submit an unblock request through Help &amp; Support to restore your existing code.
+                          </p>
                         </div>
-                        <p>
-                          Too many incorrect attempts. Your collection code has been blocked for security. Please contact the hostel administrator to resolve this before collecting your clothes.
-                        </p>
+                        <Link
+                          to={`/support?unblockRequestId=${req._id}`}
+                          className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shrink-0 transition-colors"
+                        >
+                          Request Code Unblock
+                        </Link>
                       </div>
                     ) : (
                       <div className="mt-3 p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-4">

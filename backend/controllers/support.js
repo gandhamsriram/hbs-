@@ -1,4 +1,5 @@
 const Complaint = require('../models/Complaint');
+const LaundryRequest = require('../models/LaundryRequest');
 const Announcement = require('../models/Announcement');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
@@ -44,6 +45,208 @@ exports.createComplaint = async (req, res) => {
     }
 
     res.status(201).json({ message: 'Complaint submitted successfully.', complaint });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+exports.createLaundryUnblockRequest = async (req, res) => {
+  try {
+    const { laundryRequestId, reason } = req.body;
+    const cleanReason = String(reason || '').trim();
+    if (!laundryRequestId) {
+      return res.status(400).json({ message: 'Laundry request ID is required.' });
+    }
+    if (!cleanReason) {
+      return res.status(400).json({ message: 'Please provide a short reason for requesting a code unblock.' });
+    }
+
+    const laundryReq = await LaundryRequest.findOne({
+      _id: laundryRequestId,
+      studentId: req.user.id
+    });
+    if (!laundryReq) {
+      return res.status(404).json({ message: 'Laundry request not found.' });
+    }
+    if (laundryReq.status !== 'READY FOR COLLECTION') {
+      return res.status(400).json({ message: 'Only READY FOR COLLECTION requests can be unblocked.' });
+    }
+    if (!laundryReq.collectionCodeLocked) {
+      return res.status(400).json({ message: 'This collection code is not blocked.' });
+    }
+
+    const existingPending = await Complaint.findOne({
+      studentId: req.user.id,
+      laundryRequestId: laundryReq._id,
+      requestType: 'LAUNDRY_CODE_UNBLOCK',
+      unblockStatus: 'PENDING'
+    }).lean();
+    if (existingPending) {
+      return res.status(409).json({
+        message: `An unblock request for ${laundryReq.requestId} is already PENDING review.`
+      });
+    }
+
+    const student = await User.findById(req.user.id).select('userId name').lean();
+    const rollNumber = student?.userId || laundryReq.rollNumber;
+
+    const ticket = await Complaint.create({
+      studentId: req.user.id,
+      category: 'Laundry Services',
+      subject: `Laundry Code Unblock Request – ${laundryReq.requestId}`,
+      description: cleanReason,
+      priority: 'High',
+      status: 'Under Review',
+      requestType: 'LAUNDRY_CODE_UNBLOCK',
+      laundryRequestId: laundryReq._id,
+      laundryRequestCode: laundryReq.requestId,
+      studentRollNumber: rollNumber,
+      unblockStatus: 'PENDING'
+    });
+
+    await Notification.create({
+      studentId: null,
+      recipientRole: 'admin',
+      link: '/admin/complaints',
+      title: 'Laundry Code Unblock Request',
+      message: `${rollNumber} requested to unblock collection code for ${laundryReq.requestId}.`,
+      type: 'warning'
+    });
+
+    if (req.io) {
+      req.io.emit('complaintsChanged');
+      req.io.emit('adminNotificationCreated', { type: 'complaint', complaintId: ticket._id });
+    }
+
+    res.status(201).json({
+      message: `Unblock request submitted for ${laundryReq.requestId}.`,
+      complaint: ticket
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+exports.decideLaundryUnblockRequest = async (req, res) => {
+  try {
+    const decision = String(req.body?.decision || '').trim().toUpperCase();
+    const note = String(req.body?.note || '').trim();
+    if (!['APPROVE', 'REJECT'].includes(decision)) {
+      return res.status(400).json({ message: 'Decision must be APPROVE or REJECT.' });
+    }
+
+    const existing = await Complaint.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ message: 'Support request not found.' });
+    }
+    if (existing.requestType !== 'LAUNDRY_CODE_UNBLOCK' || !existing.laundryRequestId) {
+      return res.status(400).json({ message: 'This ticket is not a laundry code unblock request.' });
+    }
+    if (existing.unblockStatus !== 'PENDING') {
+      return res.status(409).json({
+        message: `This unblock request has already been ${existing.unblockStatus}.`
+      });
+    }
+
+    req.previousState = {
+      unblockStatus: existing.unblockStatus,
+      laundryRequestCode: existing.laundryRequestCode,
+      studentRollNumber: existing.studentRollNumber
+    };
+
+    const now = new Date();
+    const adminUserId = req.user.userId || 'admin';
+    const nextUnblockStatus = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+    const remarks = note || (
+      decision === 'APPROVE'
+        ? `Collection code unblocked by ${adminUserId}. Existing 4-digit code can now be verified again.`
+        : `Unblock request rejected by ${adminUserId}. Collection code remains blocked.`
+    );
+
+    // Atomic single-process guard
+    const updatedTicket = await Complaint.findOneAndUpdate(
+      {
+        _id: existing._id,
+        requestType: 'LAUNDRY_CODE_UNBLOCK',
+        unblockStatus: 'PENDING'
+      },
+      {
+        $set: {
+          unblockStatus: nextUnblockStatus,
+          status: 'Resolved',
+          resolvedAt: now,
+          unblockDecisionBy: req.user.id,
+          unblockDecisionByUserId: adminUserId,
+          unblockDecisionAt: now,
+          unblockDecisionNote: remarks,
+          resolutionRemarks: remarks
+        }
+      },
+      { new: true }
+    );
+
+    if (!updatedTicket) {
+      return res.status(409).json({ message: 'This unblock request has already been processed.' });
+    }
+
+    if (decision === 'APPROVE') {
+      // Unlock existing code & reset failed attempts WITHOUT generating a new code
+      await LaundryRequest.findByIdAndUpdate(
+        updatedTicket.laundryRequestId,
+        {
+          $set: {
+            collectionCodeLocked: false,
+            collectionCodeLockedAt: null,
+            collectionFailedAttempts: 0
+          },
+          $push: {
+            collectionVerificationHistory: {
+              result: 'UNBLOCKED',
+              attemptNumber: 1,
+              enteredByAdminId: req.user.id,
+              enteredByAdminUserId: adminUserId,
+              note: `Approved & unblocked by ${adminUserId}. ${remarks}`,
+              timestamp: now
+            }
+          }
+        }
+      );
+
+      await Notification.create({
+        studentId: updatedTicket.studentId,
+        recipientRole: 'student',
+        link: '/laundry',
+        title: 'Collection Code Unblocked',
+        message: `Your unblock request for ${updatedTicket.laundryRequestCode} was APPROVED. You may now use your existing 4-digit collection code.`,
+        type: 'success'
+      });
+    } else {
+      await Notification.create({
+        studentId: updatedTicket.studentId,
+        recipientRole: 'student',
+        link: '/support',
+        title: 'Code Unblock Request Rejected',
+        message: `Your unblock request for ${updatedTicket.laundryRequestCode} was REJECTED. Your collection code remains blocked. ${note ? `Reason: ${note}` : ''}`,
+        type: 'warning'
+      });
+    }
+
+    if (req.io) {
+      req.io.emit('complaintsChanged');
+      req.io.emit('laundryUpdated', {
+        studentId: updatedTicket.studentId,
+        requestId: updatedTicket.laundryRequestCode
+      });
+      req.io.emit('notificationCreated', { studentId: updatedTicket.studentId });
+    }
+
+    res.json({
+      message:
+        decision === 'APPROVE'
+          ? `Approved & unblocked collection code for ${updatedTicket.laundryRequestCode}.`
+          : `Unblock request for ${updatedTicket.laundryRequestCode} rejected.`,
+      complaint: updatedTicket
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

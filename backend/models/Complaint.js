@@ -24,7 +24,26 @@ const complaintSchema = new mongoose.Schema({
     default: 'Submitted'
   },
   resolutionRemarks: { type: String, default: '' },
-  resolvedAt: { type: Date, default: null }
+  resolvedAt: { type: Date, default: null },
+  requestType: {
+    type: String,
+    enum: ['COMPLAINT', 'LAUNDRY_CODE_UNBLOCK'],
+    default: 'COMPLAINT'
+  },
+  laundryRequestId: { type: mongoose.Schema.Types.ObjectId, ref: 'LaundryRequest', default: null },
+  laundryRequestCode: { type: String, default: null },
+  studentRollNumber: { type: String, default: null },
+  unblockStatus: {
+    type: String,
+    enum: ['PENDING', 'APPROVED', 'REJECTED', null],
+    default: null
+  },
+  unblockDecisionBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  unblockDecisionByUserId: { type: String, default: null },
+  unblockDecisionAt: { type: Date, default: null },
+  unblockDecisionNote: { type: String, default: '' }
 }, { timestamps: true });
+
+complaintSchema.index({ laundryRequestId: 1, requestType: 1, unblockStatus: 1 });
 
 module.exports = mongoose.model('Complaint', complaintSchema);

@@ -52,6 +52,7 @@ router.put('/notifications/read', adminExtraController.markAdminNotificationsRea
 // Complaints & Announcements
 router.get('/complaints', supportController.getAllComplaints);
 router.put('/complaints/:id', adminActionLogger('UPDATE_COMPLAINT'), supportController.updateComplaint);
+router.post('/complaints/:id/unblock-decision', adminActionLogger('LAUNDRY_CODE_UNBLOCK_DECISION'), supportController.decideLaundryUnblockRequest);
 router.get('/announcements', supportController.getAnnouncements);
 router.post('/announcements', adminActionLogger('CREATE_ANNOUNCEMENT'), supportController.createAnnouncement);
 router.put('/announcements/:id', adminActionLogger('UPDATE_ANNOUNCEMENT'), supportController.updateAnnouncement);

@@ -28,7 +28,7 @@ const verificationHistorySchema = new mongoose.Schema({
 const collectionVerificationHistorySchema = new mongoose.Schema({
   result: {
     type: String,
-    enum: ['VERIFIED', 'FAILED', 'LOCKED'],
+    enum: ['VERIFIED', 'FAILED', 'LOCKED', 'UNBLOCKED'],
     required: true
   },
   attemptNumber: { type: Number, required: true, min: 1 },
